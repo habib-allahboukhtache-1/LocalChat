@@ -1,26 +1,196 @@
 @import "tailwindcss";
 
 :root {
-  --background: #ffffff;
-  --foreground: #171717;
+  /* Color Tokens */
+  --bg-base: #07070b;
+  --bg-surface: #0e0e15;
+  --bg-elevated: #161622;
+  --bg-glass: rgba(16, 16, 26, 0.74);
+
+  --background: var(--bg-base);
+  --foreground: #f4f4f8;
+
+  --text-primary: #f4f4f8;
+  --text-secondary: #b4b4c9;
+  --text-muted: #9090a8;
+
+  --accent-primary: #8b5cf6;
+  --accent-primary-hover: #7c3aed;
+  --accent-primary-glow: rgba(139, 92, 246, 0.38);
+  --accent-secondary: #22d3ee;
+  --accent-secondary-glow: rgba(34, 211, 238, 0.32);
+
+  --primary: var(--accent-primary);
+  --primary-glow: var(--accent-primary-glow);
+
+  --status-ok: #10b981;
+  --status-warn: #f59e0b;
+  --status-err: #ef4444;
+
+  --border-subtle: rgba(255, 255, 255, 0.08);
+  --border-strong: rgba(255, 255, 255, 0.14);
+  --border-active: rgba(139, 92, 246, 0.48);
+
+  /* Spacing & Radius Tokens */
+  --space-1: 0.25rem;
+  --space-2: 0.5rem;
+  --space-3: 0.75rem;
+  --space-4: 1rem;
+  --space-6: 1.5rem;
+  --space-8: 2rem;
+
+  --radius-sm: 0.5rem;
+  --radius-md: 0.75rem;
+  --radius-lg: 1rem;
+  --radius-xl: 1.5rem;
+
+  /* Shadow Tokens */
+  --shadow-card: 0 8px 30px rgba(0, 0, 0, 0.45);
+  --shadow-float: 0 18px 50px rgba(0, 0, 0, 0.65);
+
+  /* Timing Tokens */
+  --duration-fast: 150ms;
+  --duration-base: 240ms;
+  --duration-slow: 300ms;
+  --ease-spring: cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 @theme inline {
-  --color-background: var(--background);
-  --color-foreground: var(--foreground);
-  --font-sans: var(--font-geist-sans);
-  --font-mono: var(--font-geist-mono);
-}
-
-@media (prefers-color-scheme: dark) {
-  :root {
-    --background: #0a0a0a;
-    --foreground: #ededed;
-  }
+  --color-background: var(--bg-base);
+  --color-foreground: var(--text-primary);
+  --color-primary: var(--accent-primary);
+  --color-secondary: var(--accent-secondary);
+  --font-sans: var(--font-geist-sans), ui-sans-serif, system-ui, sans-serif;
+  --font-mono: var(--font-geist-mono), ui-monospace, SFMono-Regular, monospace;
 }
 
 body {
-  background: var(--background);
-  color: var(--foreground);
-  font-family: Arial, Helvetica, sans-serif;
+  background: var(--bg-base);
+  color: var(--text-primary);
+  font-family: var(--font-geist-sans), ui-sans-serif, system-ui, sans-serif;
+  margin: 0;
+  padding: 0;
+  overflow-x: hidden;
+}
+
+code, pre, .font-mono {
+  font-family: var(--font-geist-mono), ui-monospace, SFMono-Regular, monospace;
+}
+
+/* Shared Glass Surface (only for floating layers: palette, input, dropdowns, drawers) */
+.glass-surface {
+  background-color: #11111b;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  box-shadow: 0 20px 50px rgba(0, 0, 0, 0.65), inset 0 1px 0 rgba(255, 255, 255, 0.06);
+}
+
+@supports (backdrop-filter: blur(18px)) or (-webkit-backdrop-filter: blur(18px)) {
+  .glass-surface {
+    background-color: rgba(16, 16, 26, 0.74);
+    -webkit-backdrop-filter: blur(18px);
+    backdrop-filter: blur(18px);
+  }
+}
+
+/* Custom Scrollbar */
+.custom-scrollbar::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+.custom-scrollbar::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.custom-scrollbar::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.12);
+  border-radius: 9999px;
+}
+
+.custom-scrollbar::-webkit-scrollbar-thumb:hover {
+  background: rgba(255, 255, 255, 0.24);
+}
+
+/* Core Orb GPU-only animations (transform & opacity only) */
+@keyframes core-spin {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes core-spin-reverse {
+  from {
+    transform: rotate(360deg);
+  }
+  to {
+    transform: rotate(0deg);
+  }
+}
+
+@keyframes core-breathe {
+  0%, 100% {
+    transform: scale(0.95);
+    opacity: 0.72;
+  }
+  50% {
+    transform: scale(1.05);
+    opacity: 1;
+  }
+}
+
+@keyframes core-pulse-fast {
+  0%, 100% {
+    transform: scale(0.92);
+    opacity: 0.65;
+  }
+  50% {
+    transform: scale(1.08);
+    opacity: 1;
+  }
+}
+
+.core-spin {
+  animation: core-spin 7s linear infinite;
+  will-change: transform;
+}
+
+.core-spin-fast {
+  animation: core-spin 1.8s linear infinite;
+  will-change: transform;
+}
+
+.core-spin-reverse {
+  animation: core-spin-reverse 4.5s linear infinite;
+  will-change: transform;
+}
+
+.core-breathe {
+  animation: core-breathe 3.6s ease-in-out infinite;
+  will-change: transform, opacity;
+}
+
+.core-pulse-fast {
+  animation: core-pulse-fast 1.2s ease-in-out infinite;
+  will-change: transform, opacity;
+}
+
+[data-paused="true"] .core-spin,
+[data-paused="true"] .core-spin-fast,
+[data-paused="true"] .core-spin-reverse,
+[data-paused="true"] .core-breathe,
+[data-paused="true"] .core-pulse-fast {
+  animation-play-state: paused;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .core-spin,
+  .core-spin-fast,
+  .core-spin-reverse,
+  .core-breathe,
+  .core-pulse-fast {
+    animation: none !important;
+  }
 }
