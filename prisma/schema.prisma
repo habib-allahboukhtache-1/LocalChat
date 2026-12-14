@@ -1,0 +1,83 @@
+datasource db {
+  provider = "sqlite"
+  url      = "file:./dev.db"
+}
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+model Conversation {
+  id              String    @id @default(uuid())
+  title           String
+  systemPrompt    String?
+  temperature     Float     @default(0.7)
+  topP            Float     @default(0.9)
+  maxTokens       Int       @default(2048)
+  contextLength   Int       @default(8192)
+  thinkingEnabled Boolean   @default(true)
+  providerId      String    @default("ollama")
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
+  messages        Message[]
+}
+
+model Message {
+  id             String       @id @default(uuid())
+  conversationId String
+  role           String
+  content        String
+  createdAt      DateTime     @default(now())
+  conversation   Conversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+}
+
+model IdeWorkspace {
+  id           String          @id @default(uuid())
+  name         String
+  rootPath     String          @unique
+  lastOpenedAt DateTime        @default(now())
+  createdAt    DateTime        @default(now())
+  tasks        IdeTask[]
+  checkpoints  IdeCheckpoint[]
+}
+
+model IdeTask {
+  id            String          @id @default(uuid())
+  workspaceId   String
+  title         String
+  mode          String          @default("agent")
+  status        String          @default("queued")
+  model         String
+  providerId    String          @default("ollama")
+  contextLength Int             @default(16384)
+  planMarkdown  String?
+  summary       String?
+  createdAt     DateTime        @default(now())
+  updatedAt     DateTime        @updatedAt
+  workspace     IdeWorkspace    @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  checkpoints   IdeCheckpoint[]
+  artifacts     IdeArtifact[]
+}
+
+model IdeCheckpoint {
+  id           String       @id @default(uuid())
+  workspaceId  String
+  taskId       String?
+  label        String
+  snapshotPath String
+  filesJson    String
+  restoredAt   DateTime?
+  createdAt    DateTime     @default(now())
+  workspace    IdeWorkspace @relation(fields: [workspaceId], references: [id], onDelete: Cascade)
+  task         IdeTask?     @relation(fields: [taskId], references: [id], onDelete: SetNull)
+}
+
+model IdeArtifact {
+  id        String   @id @default(uuid())
+  taskId    String
+  kind      String
+  title     String
+  content   String
+  createdAt DateTime @default(now())
+  task      IdeTask  @relation(fields: [taskId], references: [id], onDelete: Cascade)
+}
