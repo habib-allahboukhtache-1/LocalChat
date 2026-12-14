@@ -42,15 +42,16 @@ export class OpenAIAdapter implements ModelProvider {
         throw new ProviderError(`Failed to fetch models from ${this.name}`, ErrorCodes.INVALID_RESPONSE, this.id, res.status);
       }
       
-      const data = await res.json();
-      return (data.data || []).map((m: any) => ({
+      const data = (await res.json()) as { data?: Array<{ id: string }> };
+      return (data.data || []).map((m) => ({
         id: m.id,
         name: m.id,
         providerId: this.id
       }));
-    } catch (err: any) {
+    } catch (err: unknown) {
       if (err instanceof ProviderError) throw err;
-      throw new ProviderError(err.message, ErrorCodes.CONNECTION_REFUSED, this.id);
+      const msg = err instanceof Error ? err.message : 'Connection refused';
+      throw new ProviderError(msg, ErrorCodes.CONNECTION_REFUSED, this.id);
     }
   }
 
@@ -77,7 +78,14 @@ export class OpenAIAdapter implements ModelProvider {
       ];
     }
 
-    const payload: any = {
+    const payload: {
+      model: string;
+      messages: Array<{ role: string; content: string }>;
+      stream: boolean;
+      temperature?: number;
+      top_p?: number;
+      max_tokens?: number;
+    } = {
       model: request.model,
       messages: messages,
       stream: true,
@@ -98,11 +106,12 @@ export class OpenAIAdapter implements ModelProvider {
         body: JSON.stringify(payload),
         signal: request.signal
       });
-    } catch (err: any) {
-      if (err.name === 'AbortError') {
+    } catch (err: unknown) {
+      if (err instanceof Error && err.name === 'AbortError') {
         throw new ProviderError('Request timed out', ErrorCodes.TIMEOUT, this.id);
       }
-      throw new ProviderError(`Failed to connect to ${this.name}: ${err.message}`, ErrorCodes.CONNECTION_REFUSED, this.id);
+      const msg = err instanceof Error ? err.message : 'Connection failed';
+      throw new ProviderError(`Failed to connect to ${this.name}: ${msg}`, ErrorCodes.CONNECTION_REFUSED, this.id);
     }
 
     if (!response.ok) {
@@ -136,7 +145,7 @@ export class OpenAIAdapter implements ModelProvider {
                   if (content) {
                     controller.enqueue(content);
                   }
-                } catch (e) {
+                } catch {
                   // Ignore parse errors on partial chunks
                 }
               }

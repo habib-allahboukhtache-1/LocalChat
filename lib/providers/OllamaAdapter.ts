@@ -40,9 +40,20 @@ export class OllamaAdapter implements ModelProvider {
         throw new ProviderError('Failed to fetch models from Ollama', ErrorCodes.INVALID_RESPONSE, this.id, res.status);
       }
       
-      const data = await res.json();
-      return (data.models || []).map((m: any) => {
-        const lowerName = String(m.name || '').toLowerCase();
+      const data = (await res.json()) as {
+        models?: Array<{
+          name?: string;
+          size?: number;
+          details?: {
+            parameter_size?: string;
+            quantization_level?: string;
+            family?: string;
+          };
+        }>;
+      };
+      return (data.models || []).map((m) => {
+        const name = String(m.name || '');
+        const lowerName = name.toLowerCase();
         const family = m.details?.family ? String(m.details.family) : undefined;
         const supportsThinking =
           lowerName.includes('deepseek-r1') ||
@@ -53,8 +64,8 @@ export class OllamaAdapter implements ModelProvider {
             : undefined;
 
         return {
-          id: m.name,
-          name: m.name,
+          id: name,
+          name,
           providerId: this.id,
           sizeBytes: typeof m.size === 'number' ? m.size : undefined,
           parameterSize: m.details?.parameter_size || undefined,
@@ -63,9 +74,10 @@ export class OllamaAdapter implements ModelProvider {
           supportsThinking,
         };
       });
-    } catch (err: any) {
+    } catch (err: unknown) {
       if (err instanceof ProviderError) throw err;
-      throw new ProviderError(err.message, ErrorCodes.CONNECTION_REFUSED, this.id);
+      const msg = err instanceof Error ? err.message : 'Connection refused';
+      throw new ProviderError(msg, ErrorCodes.CONNECTION_REFUSED, this.id);
     }
   }
 
@@ -87,10 +99,17 @@ export class OllamaAdapter implements ModelProvider {
   }
 
   async chat(request: ChatRequest): Promise<ReadableStream> {
-    const payload: any = {
+    const optionsPayload: Record<string, unknown> = {};
+    const payload: {
+      model: string;
+      stream: boolean;
+      options: Record<string, unknown>;
+      messages?: Array<{ role: string; content: string }>;
+      think?: boolean;
+    } = {
       model: request.model,
       stream: true,
-      options: {}
+      options: optionsPayload,
     };
 
     // Filter out info messages before sending to model
@@ -124,11 +143,12 @@ export class OllamaAdapter implements ModelProvider {
         body: JSON.stringify(payload),
         signal: request.signal
       });
-    } catch (err: any) {
-      if (err.name === 'AbortError') {
+    } catch (err: unknown) {
+      if (err instanceof Error && err.name === 'AbortError') {
         throw new ProviderError('Request timed out', ErrorCodes.TIMEOUT, this.id);
       }
-      throw new ProviderError(`Failed to connect to Ollama: ${err.message}`, ErrorCodes.CONNECTION_REFUSED, this.id);
+      const msg = err instanceof Error ? err.message : 'Connection failed';
+      throw new ProviderError(`Failed to connect to Ollama: ${msg}`, ErrorCodes.CONNECTION_REFUSED, this.id);
     }
 
     if (!response.ok) {
@@ -166,7 +186,7 @@ export class OllamaAdapter implements ModelProvider {
                     promptEvalCount: typeof parsed.prompt_eval_count === 'number' ? parsed.prompt_eval_count : undefined,
                   });
                 }
-              } catch (e) {
+              } catch {
                 // Ignore parse errors on partial chunks
               }
             }
