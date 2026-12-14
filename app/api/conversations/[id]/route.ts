@@ -29,7 +29,16 @@ export async function PATCH(request: Request, { params }: { params: Promise<{ id
     const resolvedParams = await params;
     const body = await request.json();
     
-    const updateData: any = {};
+    const updateData: {
+      title?: string;
+      systemPrompt?: string | null;
+      temperature?: number;
+      topP?: number;
+      maxTokens?: number;
+      contextLength?: number;
+      thinkingEnabled?: boolean;
+      providerId?: string;
+    } = {};
 
     if (body.title && typeof body.title === 'string') {
       updateData.title = body.title;

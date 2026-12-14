@@ -1,28 +1,34 @@
 import { NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
 import { providerManager } from '@/lib/providers';
+import type { ChatRequest, ChatTelemetry } from '@/lib/providers/types';
+
+type IncomingMessage = { role: 'user' | 'assistant' | 'system' | 'info'; content: string };
 
 export async function POST(request: Request) {
   try {
-    const { messages, model, conversationId, isRetry, regenerateMessageId } = await request.json();
+    const { messages, model, conversationId, isRetry, regenerateMessageId } = (await request.json()) as {
+      messages?: IncomingMessage[];
+      model?: string;
+      conversationId?: string;
+      isRetry?: boolean;
+      regenerateMessageId?: string;
+    };
 
     if (!Array.isArray(messages) || messages.length === 0 || !model) {
       return NextResponse.json({ error: 'Messages and model are required' }, { status: 400 });
     }
 
     // Prevent extremely large payloads from crashing the backend
-    const totalMessageLength = messages.reduce((acc: number, m: any) => acc + (m.content?.length || 0), 0);
+    const totalMessageLength = messages.reduce((acc, m) => acc + (m.content?.length || 0), 0);
     if (totalMessageLength > 200000) {
       return NextResponse.json({ error: 'Payload too large. Please shorten your message.' }, { status: 413 });
     }
-
-    // (Eager deletion removed to support atomic regenerate)
 
     // Identify the latest user message
     const latestMessage = messages[messages.length - 1];
 
     if (conversationId && latestMessage.role === 'user' && !isRetry && !regenerateMessageId) {
-      // Save the user's message to the database only if it's a new request
       await prisma.message.create({
         data: {
           conversationId,
@@ -30,19 +36,15 @@ export async function POST(request: Request) {
           content: latestMessage.content,
         },
       });
-      // Update conversation timestamp
       await prisma.conversation.update({
         where: { id: conversationId },
         data: { updatedAt: new Date() },
       });
     }
 
-    let dbConfig: any = null;
-    if (conversationId) {
-      dbConfig = await prisma.conversation.findUnique({
-        where: { id: conversationId }
-      });
-    }
+    const dbConfig = conversationId
+      ? await prisma.conversation.findUnique({ where: { id: conversationId } })
+      : null;
 
     const providerId = dbConfig?.providerId || 'ollama';
     const provider = providerManager.getProvider(providerId);
@@ -51,16 +53,15 @@ export async function POST(request: Request) {
       return NextResponse.json({ error: 'Provider not found' }, { status: 400 });
     }
 
-    let finalMessages = messages.filter((m: any) => m.role !== 'info');
+    let finalMessages = messages.filter((m) => m.role !== 'info');
 
-    let options: any = {
+    let options: NonNullable<ChatRequest['options']> = {
       think: dbConfig ? dbConfig.thinkingEnabled : true,
     };
 
     if (dbConfig) {
       if (dbConfig.systemPrompt) {
-        // Remove any existing system prompt sent by client just in case
-        finalMessages = finalMessages.filter((m: any) => m.role !== 'system');
+        finalMessages = finalMessages.filter((m) => m.role !== 'system');
         finalMessages.unshift({ role: 'system', content: dbConfig.systemPrompt });
       }
       options = {
@@ -72,14 +73,14 @@ export async function POST(request: Request) {
       };
     }
 
-    let latestTelemetry: any = null;
+    let latestTelemetry: ChatTelemetry | null = null;
 
-    const chatRequest = {
+    const chatRequest: ChatRequest = {
       model,
       messages: finalMessages,
       options,
       signal: request.signal,
-      onTelemetry: (telemetry: any) => {
+      onTelemetry: (telemetry) => {
         latestTelemetry = telemetry;
       },
     };
@@ -87,11 +88,12 @@ export async function POST(request: Request) {
     let responseStream: ReadableStream;
     try {
       responseStream = await provider.chat(chatRequest);
-    } catch (err: any) {
+    } catch (err: unknown) {
       console.error('Provider chat error:', err);
+      const errObj = err as { message?: string; status?: number };
       return NextResponse.json(
-        { error: err.message || 'Failed to communicate with provider' },
-        { status: err.status || 500 }
+        { error: errObj.message || 'Failed to communicate with provider' },
+        { status: errObj.status || 500 }
       );
     }
 
@@ -129,7 +131,7 @@ export async function POST(request: Request) {
               
               if (regenerateMessageId) {
                 // Atomic Regenerate: Delete old message and create new one in a single transaction
-                const [_, newMsg] = await prisma.$transaction([
+                const [, newMsg] = await prisma.$transaction([
                   prisma.message.delete({ where: { id: regenerateMessageId } }),
                   prisma.message.create({
                     data: { conversationId, role: 'assistant', content: fullAssistantContent }
@@ -179,7 +181,7 @@ export async function POST(request: Request) {
       },
     });
 
-  } catch (error: any) {
+  } catch (error: unknown) {
     console.error('Error in chat API:', error);
     return NextResponse.json(
       { error: 'Internal Server Error' },

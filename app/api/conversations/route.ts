@@ -24,7 +24,16 @@ export async function POST(request: Request) {
     const body = await request.json().catch(() => ({}));
     const { firstMessage, model, providerId, systemPrompt, temperature, topP, maxTokens, contextLength, thinkingEnabled } = body;
 
-    const data: any = {
+    const data: {
+      title: string;
+      systemPrompt?: string | null;
+      temperature?: number;
+      topP?: number;
+      maxTokens?: number;
+      contextLength?: number;
+      thinkingEnabled?: boolean;
+      providerId?: string;
+    } = {
       title: 'New Chat',
     };
     
