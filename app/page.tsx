@@ -1,69 +1,147 @@
-import Image from "next/image";
+'use client';
+
+import { useCallback, useEffect, useRef, useState } from 'react';
+import Link from 'next/link';
+import { ArrowRight } from 'lucide-react';
+import RuntimeStatus, { ProviderScanState } from '@/components/RuntimeStatus';
+import ModelList, { ModelInfo } from '@/components/ModelList';
+import NeuralField from '@/components/NeuralField';
 
 export default function Home() {
+  const [phase, setPhase] = useState<'scanning' | 'offline' | 'empty' | 'ready'>('scanning');
+  const [providers, setProviders] = useState<ProviderScanState[]>([]);
+  const [models, setModels] = useState<ModelInfo[]>([]);
+  const scanIdRef = useRef(0);
+
+  const scanRuntimes = useCallback(async () => {
+    const currentScan = ++scanIdRef.current;
+    setPhase('scanning');
+    setModels([]);
+
+    try {
+      const listRes = await fetch('/api/providers');
+      if (!listRes.ok) {
+        if (currentScan === scanIdRef.current) setPhase('offline');
+        return;
+      }
+
+      const listData = await listRes.json();
+      const registered: Array<{ id: string; name: string }> = listData.providers || [];
+
+      if (currentScan !== scanIdRef.current) return;
+
+      const initialStates: ProviderScanState[] = registered.map((p) => ({
+        id: p.id,
+        name: p.name,
+        status: 'pending',
+        modelCount: 0,
+      }));
+      setProviders(initialStates);
+
+      let collectedModels: ModelInfo[] = [];
+      let onlineCount = 0;
+
+      // Scan each runtime one by one so the Core visibly probes each one
+      for (const p of registered) {
+        if (currentScan !== scanIdRef.current) return;
+
+        setProviders((prev) =>
+          prev.map((item) => (item.id === p.id ? { ...item, status: 'scanning' } : item))
+        );
+
+        try {
+          const probeRes = await fetch(`/api/providers?id=${encodeURIComponent(p.id)}`);
+          const probeData = probeRes.ok ? await probeRes.json() : { online: false, models: [] };
+
+          if (currentScan !== scanIdRef.current) return;
+
+          const isOnline = Boolean(probeData.online);
+          const foundModels: ModelInfo[] = Array.isArray(probeData.models) ? probeData.models : [];
+
+          if (isOnline) onlineCount++;
+          collectedModels = collectedModels.concat(foundModels);
+
+          setProviders((prev) =>
+            prev.map((item) =>
+              item.id === p.id
+                ? {
+                  ...item,
+                  status: isOnline ? 'online' : 'offline',
+                  modelCount: foundModels.length,
+                }
+                : item
+            )
+          );
+        } catch {
+          if (currentScan !== scanIdRef.current) return;
+          setProviders((prev) =>
+            prev.map((item) => (item.id === p.id ? { ...item, status: 'offline', modelCount: 0 } : item))
+          );
+        }
+      }
+
+      if (currentScan !== scanIdRef.current) return;
+
+      setModels(collectedModels);
+
+      if (onlineCount === 0) {
+        setPhase('offline');
+      } else if (collectedModels.length === 0) {
+        setPhase('empty');
+      } else {
+        setPhase('ready');
+      }
+    } catch {
+      if (currentScan === scanIdRef.current) {
+        setPhase('offline');
+      }
+    }
+  }, []);
+
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      scanRuntimes();
+    }, 0);
+    return () => clearTimeout(timer);
+  }, [scanRuntimes]);
+
+  const orbState = phase === 'scanning' ? 'loading' : phase === 'ready' ? 'idle' : 'offline';
+
   return (
-    <div className="flex flex-col flex-1 items-center justify-center bg-zinc-50 font-sans dark:bg-black">
-      <main className="flex flex-1 w-full max-w-3xl flex-col items-center justify-between py-32 px-16 bg-white dark:bg-black sm:items-start">
-        <Image
-          className="dark:invert h-5 w-[100px]"
-          src="/next.svg"
-          alt="Next.js logo"
-          width={100}
-          height={20}
-          priority
+    <main className="relative flex min-h-screen flex-col items-center justify-between p-6 bg-[var(--bg-base)] selection:bg-[var(--accent-primary)]/30 overflow-hidden">
+      <NeuralField state={orbState} variant="hero" />
+
+      <header className="relative z-10 w-full max-w-5xl flex items-center justify-between">
+        <div className="flex items-center gap-2 text-sm font-semibold text-[var(--text-primary)] tracking-wide">
+          <span>LocalChat</span>
+          <span className="text-[10px] font-mono uppercase px-1.5 py-0.5 rounded bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-[var(--text-muted)]">
+            Local-First
+          </span>
+        </div>
+
+        <Link
+          href="/chat"
+          className="inline-flex items-center gap-1.5 text-xs font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] px-3 py-1.5 rounded-xl border border-[var(--border-subtle)] hover:border-[var(--border-strong)] transition-colors"
+        >
+          <span>Open Workspace</span>
+          <ArrowRight className="w-3.5 h-3.5" />
+        </Link>
+      </header>
+
+      <div className="relative z-10 w-full max-w-4xl mx-auto flex flex-col items-center my-auto py-8">
+        <RuntimeStatus
+          phase={phase}
+          providers={providers}
+          totalModels={models.length}
+          onRetry={scanRuntimes}
         />
-        <div className="flex flex-col items-center gap-6 text-center sm:items-start sm:text-left">
-          <h1 className="max-w-xs text-3xl font-semibold leading-10 tracking-tight text-black dark:text-zinc-50">
-            To get started, edit the{" "}
-            <code className="rounded bg-black/[.06] px-1.5 py-0.5 font-mono text-[0.9em] dark:bg-white/[.08]">
-              page.tsx
-            </code>{" "}
-            file.
-          </h1>
-          <p className="max-w-md text-lg leading-8 text-zinc-600 dark:text-zinc-400">
-            Looking for a starting point or more instructions? Head over to{" "}
-            <a
-              href="https://vercel.com/templates?framework=next.js&utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-              className="font-medium text-zinc-950 dark:text-zinc-50"
-            >
-              Templates
-            </a>{" "}
-            or the{" "}
-            <a
-              href="https://nextjs.org/learn?utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-              className="font-medium text-zinc-950 dark:text-zinc-50"
-            >
-              Learning
-            </a>{" "}
-            center.
-          </p>
-        </div>
-        <div className="flex flex-col gap-4 text-base font-medium sm:flex-row">
-          <a
-            className="flex h-12 w-full items-center justify-center gap-2 rounded-full bg-foreground px-5 text-background transition-colors hover:bg-[#383838] dark:hover:bg-[#ccc] md:w-[158px]"
-            href="https://vercel.com/new?utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-            target="_blank"
-            rel="noopener noreferrer"
-          >
-            <Image
-              className="dark:invert h-[14px] w-4"
-              src="/vercel.svg"
-              alt="Vercel logomark"
-              width={16}
-              height={14}
-            />
-            Deploy Now
-          </a>
-          <a
-            className="flex h-12 w-full items-center justify-center rounded-full border border-solid border-black/[.08] px-5 transition-colors hover:border-transparent hover:bg-black/[.04] dark:border-white/[.145] dark:hover:bg-[#1a1a1a] md:w-[158px]"
-            href="https://nextjs.org/docs?utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-            target="_blank"
-            rel="noopener noreferrer"
-          >
-            Documentation
-          </a>
-        </div>
-      </main>
-    </div>
+
+        {phase === 'ready' && <ModelList models={models} />}
+      </div>
+
+      <footer className="relative z-10 text-xs font-mono text-[var(--text-muted)]">
+        Zero cloud telemetry · Runs on localhost
+      </footer>
+    </main>
   );
 }
