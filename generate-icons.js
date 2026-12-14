@@ -1,5 +1,8 @@
-const sharp = require('sharp');
-const path = require('path');
+import sharp from 'sharp';
+import path from 'path';
+import { fileURLToPath } from 'url';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
 const inputImagePath = 'C:\\Users\\Expert Info\\.gemini\\antigravity-ide\\brain\\21fe02c3-37da-4a25-a411-9d8474b545fb\\media__1789218473190.png';
 

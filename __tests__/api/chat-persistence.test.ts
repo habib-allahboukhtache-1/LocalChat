@@ -25,7 +25,7 @@ async function readStream(stream: ReadableStream) {
         if (parsed.savedMessageId) {
           savedMessageId = parsed.savedMessageId;
         }
-      } catch (e) {}
+      } catch {}
     }
   }
   return { result, savedMessageId };

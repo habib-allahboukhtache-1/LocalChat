@@ -490,6 +490,7 @@ export default function AgentPanel({
                     <span>{art.title}</span>
                   </div>
                   {art.kind === 'screenshot' ? (
+                    // eslint-disable-next-line @next/next/no-img-element
                     <img
                       src={`/api/ide/artifacts/screenshot?file=${encodeURIComponent(art.content)}`}
                       alt={art.title}

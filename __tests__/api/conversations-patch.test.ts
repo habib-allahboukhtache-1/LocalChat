@@ -31,7 +31,7 @@ describe('PATCH /api/conversations/[id]', () => {
       }),
     });
 
-    const response = await PATCH(request, { params: Promise.resolve({ id: conversationId }) } as any);
+    const response = await PATCH(request, { params: Promise.resolve({ id: conversationId }) });
     const data = await response.json();
 
     expect(response.status).toBe(200);
@@ -54,7 +54,7 @@ describe('PATCH /api/conversations/[id]', () => {
       }),
     });
 
-    const response = await PATCH(request, { params: Promise.resolve({ id: conversationId }) } as any);
+    const response = await PATCH(request, { params: Promise.resolve({ id: conversationId }) });
     const data = await response.json();
 
     expect(response.status).toBe(400);
@@ -74,7 +74,7 @@ describe('PATCH /api/conversations/[id]', () => {
       }),
     });
 
-    const response = await PATCH(request, { params: Promise.resolve({ id: conversationId }) } as any);
+    const response = await PATCH(request, { params: Promise.resolve({ id: conversationId }) });
     const data = await response.json();
 
     expect(response.status).toBe(200);
