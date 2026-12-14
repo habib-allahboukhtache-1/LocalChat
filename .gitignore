@@ -39,3 +39,9 @@ yarn-error.log*
 # typescript
 *.tsbuildinfo
 next-env.d.ts
+
+# localchat runtime data & secrets
+/.localchat/
+/prisma/*.db
+/prisma/*.db-*
+/prisma/*.db.backup
