@@ -34,7 +34,9 @@ describe('IDE Phase 6: End-to-End Real To-Do App Build', () => {
         return;
       }
 
-      const models = await ollama!.listModels();
+      const models = (await ollama!.listModels()).sort(
+        (a, b) => (a.sizeBytes ?? Number.MAX_SAFE_INTEGER) - (b.sizeBytes ?? Number.MAX_SAFE_INTEGER)
+      );
       expect(models.length).toBeGreaterThan(0);
 
       let chosenModel = models[0].id;
@@ -62,7 +64,7 @@ describe('IDE Phase 6: End-to-End Real To-Do App Build', () => {
           status: 'queued',
           model: chosenModel,
           providerId: 'ollama',
-          contextLength: 16384,
+          contextLength: 8192,
         },
       });
 
@@ -76,8 +78,8 @@ describe('IDE Phase 6: End-to-End Real To-Do App Build', () => {
         mode: 'agent',
         model: chosenModel,
         providerId: 'ollama',
-        contextLength: 16384,
-        maxSteps: 10,
+        contextLength: 8192,
+        maxSteps: 6,
         emit: (evt) => {
           events.push(evt);
           if (evt.type === 'approval_required') {
@@ -117,30 +119,48 @@ describe('IDE Phase 6: End-to-End Real To-Do App Build', () => {
       await new Promise<void>((r) => staticServer!.listen(0, '127.0.0.1', r));
       const port = (staticServer.address() as { port: number }).port;
 
-      // Test Playwright verification directly
-      try {
-        const { chromium } = await import('playwright');
-        const browser = await chromium.launch({ headless: true });
-        const page = await browser.newPage();
-        const pageErrors: string[] = [];
-        const consoleErrors: string[] = [];
-        page.on('pageerror', (e) => pageErrors.push(e.message));
-        page.on('console', (m) => {
-          if (m.type() === 'error') consoleErrors.push(m.text());
-        });
+      // Test Playwright verification directly (including real user interaction)
+      const { chromium } = await import('playwright');
+      const browser = await chromium.launch({ headless: true });
+      const page = await browser.newPage();
+      const pageErrors: string[] = [];
+      const consoleErrors: string[] = [];
+      page.on('pageerror', (e) => pageErrors.push(e.message));
+      page.on('console', (m) => {
+        if (m.type() === 'error') consoleErrors.push(m.text());
+      });
 
-        await page.goto(`http://127.0.0.1:${port}/`, { waitUntil: 'load' });
-        const title = await page.title();
-        const bodyLen = await page.evaluate(() => document.body.innerText.trim().length);
-        console.log('[E2E] Playwright rendered title:', title, 'bodyLen:', bodyLen, 'errors:', pageErrors.length + consoleErrors.length);
+      await page.goto(`http://127.0.0.1:${port}/`, { waitUntil: 'load' });
+      const title = await page.title();
 
-        await browser.close();
-        expect(pageErrors).toHaveLength(0);
-        expect(consoleErrors).toHaveLength(0);
-        expect(bodyLen).toBeGreaterThan(0);
-      } catch (pwErr) {
-        console.warn('[E2E] Playwright browser check note:', pwErr instanceof Error ? pwErr.message : pwErr);
+      // Try adding a todo item via the first text input + Enter/button
+      const inputEl = page.locator('input[type="text"], input:not([type])').first();
+      if ((await inputEl.count()) > 0) {
+        await inputEl.fill('Buy local GPU');
+        const addBtn = page.locator('button').first();
+        if ((await addBtn.count()) > 0) {
+          await addBtn.click();
+        } else {
+          await inputEl.press('Enter');
+        }
       }
+
+      const bodyText = await page.evaluate(() => document.body.innerText.trim());
+      console.log(
+        '[E2E] Playwright rendered title:',
+        title,
+        'bodyLen:',
+        bodyText.length,
+        'hasTodo:',
+        bodyText.includes('Buy local GPU'),
+        'errors:',
+        pageErrors.length + consoleErrors.length
+      );
+
+      await browser.close();
+      expect(pageErrors).toHaveLength(0);
+      expect(consoleErrors).toHaveLength(0);
+      expect(bodyText.length).toBeGreaterThan(0);
 
       // Ensure session token helper is valid
       expect(getIdeSession().token.length).toBeGreaterThanOrEqual(32);
