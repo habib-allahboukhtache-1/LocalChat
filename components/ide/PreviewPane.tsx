@@ -18,7 +18,7 @@ export default function PreviewPane({
   previewUrl,
   onPreviewUrlChange,
 }: PreviewPaneProps) {
-  const [command, setCommand] = useState('npx serve -l 4173 .');
+  const [command, setCommand] = useState('builtin:static');
   const [running, setRunning] = useState(false);
   const [serverLogs, setServerLogs] = useState<string[]>([]);
   const [consoleErrors, setConsoleErrors] = useState<string[]>([]);

@@ -65,6 +65,7 @@ function validToken(provided) {
 
 // Track preview process + error buffers
 let previewProc = null;
+let builtinStaticServer = null;
 let previewState = {
   running: false,
   url: null,
@@ -198,6 +199,12 @@ const server = http.createServer(async (req, res) => {
         } catch {}
         previewProc = null;
       }
+      if (builtinStaticServer) {
+        try {
+          builtinStaticServer.close();
+        } catch {}
+        builtinStaticServer = null;
+      }
 
       const realCwd = fs.realpathSync(cwd);
       previewState = {
@@ -208,6 +215,37 @@ const server = http.createServer(async (req, res) => {
         serverLogs: [],
         consoleErrors: [],
       };
+
+      if (command.trim() === 'builtin:static') {
+        const parsedPreview = new URL(previewUrl);
+        const pPort = Number(parsedPreview.port || 4173);
+        const MIME = {
+          '.html': 'text/html; charset=utf-8',
+          '.js': 'application/javascript; charset=utf-8',
+          '.css': 'text/css; charset=utf-8',
+          '.json': 'application/json; charset=utf-8',
+          '.png': 'image/png',
+          '.svg': 'image/svg+xml',
+        };
+        builtinStaticServer = http.createServer((q, s) => {
+          const reqPath = (q.url || '/').split('?')[0];
+          const rel = reqPath === '/' ? 'index.html' : reqPath.replace(/^\/+/, '');
+          const target = path.resolve(realCwd, rel);
+          if (!target.startsWith(realCwd) || !fs.existsSync(target) || !fs.statSync(target).isFile()) {
+            s.writeHead(404);
+            s.end('Not found');
+            return;
+          }
+          const ext = path.extname(target).toLowerCase();
+          s.writeHead(200, { 'Content-Type': MIME[ext] || 'application/octet-stream' });
+          s.end(fs.readFileSync(target));
+        });
+        await new Promise((resolve) => builtinStaticServer.listen(pPort, '127.0.0.1', resolve));
+        pushLog(previewState.serverLogs, `[builtin:static] serving ${realCwd} on ${previewUrl}`);
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify(previewState));
+        return;
+      }
 
       previewProc = spawn(command, { cwd: realCwd, shell: true, env: process.env });
       previewProc.stdout?.on('data', (d) => pushLog(previewState.serverLogs, d.toString()));
@@ -234,6 +272,12 @@ const server = http.createServer(async (req, res) => {
         previewProc.kill('SIGTERM');
       } catch {}
       previewProc = null;
+    }
+    if (builtinStaticServer) {
+      try {
+        builtinStaticServer.close();
+      } catch {}
+      builtinStaticServer = null;
     }
     previewState.running = false;
     res.writeHead(200, { 'Content-Type': 'application/json' });
