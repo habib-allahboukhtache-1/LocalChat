@@ -1,4 +1,5 @@
 import http from 'http';
+import net from 'net';
 import fs from 'fs';
 import path from 'path';
 import crypto from 'crypto';
@@ -74,6 +75,57 @@ let previewState = {
   serverLogs: [],
   consoleErrors: [],
 };
+
+function killProcessTree(proc) {
+  if (!proc || !proc.pid) return;
+  try {
+    if (process.platform === 'win32') {
+      spawn('taskkill', ['/pid', String(proc.pid), '/T', '/F'], { shell: false });
+    } else {
+      proc.kill('SIGTERM');
+    }
+  } catch {}
+}
+
+function findFreePort(preferredPort = 4173) {
+  return new Promise((resolve, reject) => {
+    const srv = net.createServer();
+    srv.once('error', () => {
+      const fallback = net.createServer();
+      fallback.once('error', reject);
+      fallback.listen(0, '127.0.0.1', () => {
+        const port = fallback.address().port;
+        fallback.close(() => resolve(port));
+      });
+    });
+    srv.listen(preferredPort, '127.0.0.1', () => {
+      const port = srv.address().port;
+      srv.close(() => resolve(port));
+    });
+  });
+}
+
+async function waitForHttpReady(targetUrl, procRef, timeoutMs = 35000) {
+  const start = Date.now();
+  while (Date.now() - start < timeoutMs) {
+    if (procRef && procRef.exitCode !== null) {
+      return { ready: false, reason: `Process exited with code ${procRef.exitCode}` };
+    }
+    try {
+      const ctrl = new AbortController();
+      const t = setTimeout(() => ctrl.abort(), 1200);
+      const r = await fetch(targetUrl, { signal: ctrl.signal });
+      clearTimeout(t);
+      if (r.status < 500 || r.status === 500) {
+        return { ready: true };
+      }
+    } catch {
+      // keep polling
+    }
+    await new Promise((r) => setTimeout(r, 400));
+  }
+  return { ready: false, reason: 'Timed out waiting for dev server to respond' };
+}
 
 function pushLog(arr, line, max = 120) {
   arr.push(line);
@@ -186,17 +238,15 @@ const server = http.createServer(async (req, res) => {
 
   if (req.method === 'POST' && url.pathname === '/preview/start') {
     try {
-      const { command, cwd, previewUrl } = await readJsonBody(req);
-      if (!command || !cwd || !previewUrl) {
+      const { command, cwd, previewUrl, preferredPort } = await readJsonBody(req);
+      if (!command || !cwd) {
         res.writeHead(400, { 'Content-Type': 'application/json' });
-        res.end(JSON.stringify({ error: 'command, cwd, and previewUrl are required' }));
+        res.end(JSON.stringify({ error: 'command and cwd are required' }));
         return;
       }
 
       if (previewProc) {
-        try {
-          previewProc.kill('SIGTERM');
-        } catch {}
+        killProcessTree(previewProc);
         previewProc = null;
       }
       if (builtinStaticServer) {
@@ -207,18 +257,26 @@ const server = http.createServer(async (req, res) => {
       }
 
       const realCwd = fs.realpathSync(cwd);
+      let port = Number(preferredPort || 0);
+      if (!port && previewUrl) {
+        try {
+          port = Number(new URL(previewUrl).port || 0);
+        } catch {}
+      }
+      const freePort = await findFreePort(port || 4173);
+      const resolvedUrl = `http://127.0.0.1:${freePort}`;
+      const resolvedCmd = String(command).replace(/\{PORT\}/g, String(freePort));
+
       previewState = {
         running: true,
-        url: previewUrl,
+        url: resolvedUrl,
         cwd: realCwd,
-        command,
+        command: resolvedCmd,
         serverLogs: [],
         consoleErrors: [],
       };
 
-      if (command.trim() === 'builtin:static') {
-        const parsedPreview = new URL(previewUrl);
-        const pPort = Number(parsedPreview.port || 4173);
+      if (resolvedCmd.trim() === 'builtin:static') {
         const MIME = {
           '.html': 'text/html; charset=utf-8',
           '.js': 'application/javascript; charset=utf-8',
@@ -240,14 +298,18 @@ const server = http.createServer(async (req, res) => {
           s.writeHead(200, { 'Content-Type': MIME[ext] || 'application/octet-stream' });
           s.end(fs.readFileSync(target));
         });
-        await new Promise((resolve) => builtinStaticServer.listen(pPort, '127.0.0.1', resolve));
-        pushLog(previewState.serverLogs, `[builtin:static] serving ${realCwd} on ${previewUrl}`);
+        await new Promise((resolve) => builtinStaticServer.listen(freePort, '127.0.0.1', resolve));
+        pushLog(previewState.serverLogs, `[builtin:static] serving ${realCwd} on ${resolvedUrl}`);
         res.writeHead(200, { 'Content-Type': 'application/json' });
         res.end(JSON.stringify(previewState));
         return;
       }
 
-      previewProc = spawn(command, { cwd: realCwd, shell: true, env: process.env });
+      previewProc = spawn(resolvedCmd, {
+        cwd: realCwd,
+        shell: true,
+        env: { ...process.env, PORT: String(freePort) },
+      });
       previewProc.stdout?.on('data', (d) => pushLog(previewState.serverLogs, d.toString()));
       previewProc.stderr?.on('data', (d) => pushLog(previewState.serverLogs, `[stderr] ${d.toString()}`));
       previewProc.on('close', (code) => {
@@ -255,8 +317,19 @@ const server = http.createServer(async (req, res) => {
         pushLog(previewState.serverLogs, `[process exited with code ${code}]`);
       });
 
-      // Give server a moment to bind
-      await new Promise((r) => setTimeout(r, 1200));
+      const readiness = await waitForHttpReady(resolvedUrl, previewProc, 35000);
+      if (!readiness.ready) {
+        previewState.running = false;
+        res.writeHead(500, { 'Content-Type': 'application/json' });
+        res.end(
+          JSON.stringify({
+            error: readiness.reason,
+            serverLogs: previewState.serverLogs,
+          })
+        );
+        return;
+      }
+
       res.writeHead(200, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify(previewState));
     } catch (err) {
@@ -268,9 +341,7 @@ const server = http.createServer(async (req, res) => {
 
   if (req.method === 'POST' && url.pathname === '/preview/stop') {
     if (previewProc) {
-      try {
-        previewProc.kill('SIGTERM');
-      } catch {}
+      killProcessTree(previewProc);
       previewProc = null;
     }
     if (builtinStaticServer) {
