@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import {
@@ -15,8 +15,10 @@ import {
   ClipboardList,
   Terminal,
   Wrench,
+  ChevronRight,
 } from 'lucide-react';
 import type { AgentMode } from '@/lib/ide/tools';
+import type { AgentCorePhase, AgentEvent } from '@/lib/ide/agentRunner';
 import type { ModelInfo } from '@/lib/providers/types';
 
 interface AgentPanelProps {
@@ -24,13 +26,16 @@ interface AgentPanelProps {
   token: string | null;
   onWorkspaceMutated: () => void;
   onPreviewUrlChange: (url: string) => void;
+  onCorePhaseChange?: (phase: AgentCorePhase) => void;
+  onFileTouched?: (filePath: string, action: 'read' | 'write') => void;
+  onOutputLog?: (line: string) => void;
+  onProblemDetected?: (msg: string) => void;
 }
 
-interface LogEntry {
-  id: string;
-  kind: 'status' | 'assistant' | 'tool_call' | 'tool_result' | 'error';
-  text: string;
-  ok?: boolean;
+interface StepTimelineItem {
+  step: number;
+  calls: Array<{ name: string; args: string; result?: string; ok?: boolean }>;
+  assistantText?: string;
 }
 
 interface ArtifactItem {
@@ -40,6 +45,13 @@ interface ArtifactItem {
   content: string;
 }
 
+interface ParsedDiff {
+  action?: string;
+  path?: string;
+  status: 'pending' | 'accepted' | 'rejected';
+  diffText: string;
+}
+
 interface CheckpointItem {
   id: string;
   label: string;
@@ -47,11 +59,32 @@ interface CheckpointItem {
   restoredAt: string | null;
 }
 
+const ACTIVE_TASK_KEY = 'localchat_ide_active_task';
+
+function parseDiffContent(content: string): ParsedDiff {
+  try {
+    const parsed = JSON.parse(content);
+    if (parsed && typeof parsed.diffText === 'string') {
+      return {
+        action: parsed.action,
+        path: parsed.path,
+        status: parsed.status || 'pending',
+        diffText: parsed.diffText,
+      };
+    }
+  } catch {}
+  return { status: 'pending', diffText: content };
+}
+
 export default function AgentPanel({
   workspaceId,
   token,
   onWorkspaceMutated,
   onPreviewUrlChange,
+  onCorePhaseChange,
+  onFileTouched,
+  onOutputLog,
+  onProblemDetected,
 }: AgentPanelProps) {
   const [models, setModels] = useState<ModelInfo[]>([]);
   const [selectedModel, setSelectedModel] = useState<string>('');
@@ -74,7 +107,9 @@ export default function AgentPanel({
   } | null>(null);
 
   const [subTab, setSubTab] = useState<'run' | 'artifacts' | 'checkpoints'>('run');
-  const [logs, setLogs] = useState<LogEntry[]>([]);
+  const [timeline, setTimeline] = useState<StepTimelineItem[]>([]);
+  const [statusNote, setStatusNote] = useState<string | null>(null);
+  const [errorNote, setErrorNote] = useState<string | null>(null);
   const [artifacts, setArtifacts] = useState<ArtifactItem[]>([]);
   const [checkpoints, setCheckpoints] = useState<CheckpointItem[]>([]);
   const [pendingPlanText, setPendingPlanText] = useState<string | null>(null);
@@ -107,7 +142,7 @@ export default function AgentPanel({
       .catch(() => setSupportsTools(null));
   }, [selectedModel, selectedProvider, token]);
 
-  const loadCheckpoints = async () => {
+  const loadCheckpoints = useCallback(async () => {
     if (!workspaceId || !token) return;
     const res = await fetch(`/api/ide/checkpoints?workspaceId=${encodeURIComponent(workspaceId)}`, {
       headers: { 'x-ide-token': token },
@@ -116,18 +151,162 @@ export default function AgentPanel({
       const data = await res.json();
       setCheckpoints(data.checkpoints || []);
     }
-  };
+  }, [workspaceId, token]);
 
   useEffect(() => {
     const t = setTimeout(() => {
       loadCheckpoints();
     }, 0);
     return () => clearTimeout(t);
-  });
+  }, [loadCheckpoints]);
 
-  const appendLog = (entry: Omit<LogEntry, 'id'>) => {
-    setLogs((prev) => [...prev, { ...entry, id: `${Date.now()}-${Math.random()}` }]);
-  };
+  const processEvent = useCallback(
+    (evt: AgentEvent | { type: 'task_created'; taskId: string }) => {
+      if (evt.type === 'task_created') {
+        setActiveTaskId(evt.taskId);
+        try {
+          localStorage.setItem(ACTIVE_TASK_KEY, evt.taskId);
+        } catch {}
+      } else if (evt.type === 'core_state') {
+        onCorePhaseChange?.(evt.phase);
+      } else if (evt.type === 'touched_file') {
+        onFileTouched?.(evt.path, evt.action);
+      } else if (evt.type === 'step') {
+        setStepInfo({ step: evt.step, maxSteps: evt.maxSteps });
+        setTimeline((prev) => {
+          if (prev.some((s) => s.step === evt.step)) return prev;
+          return [...prev, { step: evt.step, calls: [] }];
+        });
+      } else if (evt.type === 'assistant') {
+        onOutputLog?.(`[assistant] ${evt.content.slice(0, 140)}`);
+        setTimeline((prev) => {
+          if (prev.length === 0) return [{ step: 1, calls: [], assistantText: evt.content }];
+          const copy = [...prev];
+          const last = copy[copy.length - 1];
+          copy[copy.length - 1] = { ...last, assistantText: evt.content };
+          return copy;
+        });
+      } else if (evt.type === 'tool_call') {
+        const argText = JSON.stringify(evt.arguments);
+        onOutputLog?.(`[tool] ${evt.name}(${argText})`);
+        setTimeline((prev) => {
+          const copy = [...prev];
+          if (copy.length === 0) copy.push({ step: 1, calls: [] });
+          const last = copy[copy.length - 1];
+          copy[copy.length - 1] = {
+            ...last,
+            calls: [...last.calls, { name: evt.name, args: argText }],
+          };
+          return copy;
+        });
+      } else if (evt.type === 'tool_result') {
+        onOutputLog?.(`[result] ${evt.name}: ${evt.summary}`);
+        if (!evt.ok) onProblemDetected?.(`${evt.name}: ${evt.summary}`);
+        setTimeline((prev) => {
+          if (prev.length === 0) return prev;
+          const copy = [...prev];
+          const last = copy[copy.length - 1];
+          const calls = [...last.calls];
+          for (let i = calls.length - 1; i >= 0; i--) {
+            if (calls[i].name === evt.name && calls[i].result === undefined) {
+              calls[i] = { ...calls[i], result: evt.summary, ok: evt.ok };
+              break;
+            }
+          }
+          copy[copy.length - 1] = { ...last, calls };
+          return copy;
+        });
+        if (evt.ok && ['create_file', 'edit_file', 'delete_file'].includes(evt.name)) {
+          onWorkspaceMutated();
+        }
+      } else if (evt.type === 'approval_required') {
+        setPendingApproval(evt);
+        if (evt.previewUrl) onPreviewUrlChange(evt.previewUrl);
+      } else if (evt.type === 'artifact') {
+        setArtifacts((prev) => [evt, ...prev]);
+        if (evt.kind === 'plan') setPendingPlanText(evt.content);
+      } else if (evt.type === 'checkpoint') {
+        loadCheckpoints();
+      } else if (evt.type === 'telemetry' && typeof evt.promptTokens === 'number') {
+        setContextUsage({ used: evt.promptTokens, max: evt.contextLength });
+      } else if (evt.type === 'done') {
+        setStatusNote('Task completed.');
+        setIsRunning(false);
+        onCorePhaseChange?.('idle');
+        try {
+          localStorage.removeItem(ACTIVE_TASK_KEY);
+        } catch {}
+        onWorkspaceMutated();
+        loadCheckpoints();
+      } else if (evt.type === 'error') {
+        setErrorNote(evt.error);
+        setIsRunning(false);
+        onProblemDetected?.(evt.error);
+        onCorePhaseChange?.('error');
+        try {
+          localStorage.removeItem(ACTIVE_TASK_KEY);
+        } catch {}
+      }
+    },
+    [
+      loadCheckpoints,
+      onCorePhaseChange,
+      onFileTouched,
+      onOutputLog,
+      onPreviewUrlChange,
+      onProblemDetected,
+      onWorkspaceMutated,
+    ]
+  );
+
+  // Reattach to a running task if the user switched from IDE -> Chat -> IDE
+  useEffect(() => {
+    if (!token || !workspaceId || isRunning) return;
+    let savedId: string | null = null;
+    try {
+      savedId = localStorage.getItem(ACTIVE_TASK_KEY);
+    } catch {}
+    if (!savedId) return;
+
+    let cancelled = false;
+    let cursor = 0;
+
+    const poll = async () => {
+      if (cancelled) return;
+      try {
+        const res = await fetch(
+          `/api/ide/agent?taskId=${encodeURIComponent(savedId!)}&after=${cursor}`,
+          { headers: { 'x-ide-token': token } }
+        );
+        if (!res.ok) return;
+        const data = await res.json();
+        if (data.task?.workspaceId !== workspaceId) return;
+
+        if (data.task.status === 'running' || data.task.status === 'awaiting_approval' || data.task.status === 'queued') {
+          setIsRunning(true);
+          setActiveTaskId(savedId);
+        }
+
+        const events = (data.events || []) as AgentEvent[];
+        events.forEach((ev) => processEvent(ev));
+        cursor = data.nextIndex ?? cursor + events.length;
+
+        if (
+          data.task.status === 'running' ||
+          data.task.status === 'awaiting_approval' ||
+          data.task.status === 'queued'
+        ) {
+          setTimeout(poll, 900);
+        }
+      } catch {}
+    };
+
+    poll();
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [token, workspaceId]);
 
   const runPrompt = async (overridePrompt?: string, overrideMode?: AgentMode) => {
     const text = (overridePrompt ?? prompt).trim();
@@ -138,9 +317,12 @@ export default function AgentPanel({
     setPendingApproval(null);
     setPendingPlanText(null);
     setStepInfo(null);
-    setLogs([]);
+    setTimeline([]);
+    setStatusNote(null);
+    setErrorNote(null);
     setSubTab('run');
     if (!overridePrompt) setPrompt('');
+    onCorePhaseChange?.('planning');
 
     const ctrl = new AbortController();
     abortRef.current = ctrl;
@@ -175,51 +357,14 @@ export default function AgentPanel({
         for (const line of lines) {
           if (!line.trim()) continue;
           const evt = JSON.parse(line);
-          if (evt.type === 'task_created') {
-            setActiveTaskId(evt.taskId);
-          } else if (evt.type === 'step') {
-            setStepInfo({ step: evt.step, maxSteps: evt.maxSteps });
-          } else if (evt.type === 'assistant') {
-            appendLog({ kind: 'assistant', text: evt.content });
-          } else if (evt.type === 'tool_call') {
-            appendLog({
-              kind: 'tool_call',
-              text: `${evt.name}(${JSON.stringify(evt.arguments)})`,
-            });
-          } else if (evt.type === 'tool_result') {
-            appendLog({
-              kind: 'tool_result',
-              text: `${evt.name}: ${evt.summary}`,
-              ok: evt.ok,
-            });
-            if (evt.ok && ['create_file', 'edit_file', 'delete_file'].includes(evt.name)) {
-              onWorkspaceMutated();
-            }
-          } else if (evt.type === 'approval_required') {
-            setPendingApproval(evt);
-            if (evt.previewUrl) onPreviewUrlChange(evt.previewUrl);
-          } else if (evt.type === 'artifact') {
-            setArtifacts((prev) => [evt, ...prev]);
-            if (evt.kind === 'plan') setPendingPlanText(evt.content);
-          } else if (evt.type === 'checkpoint') {
-            loadCheckpoints();
-          } else if (evt.type === 'telemetry' && typeof evt.promptTokens === 'number') {
-            setContextUsage({ used: evt.promptTokens, max: evt.contextLength });
-          } else if (evt.type === 'done') {
-            appendLog({ kind: 'status', text: 'Task completed.' });
-            onWorkspaceMutated();
-            loadCheckpoints();
-          } else if (evt.type === 'error') {
-            appendLog({ kind: 'error', text: evt.error });
-          }
+          processEvent(evt);
         }
       }
     } catch (err: unknown) {
       if (!ctrl.signal.aborted) {
-        appendLog({
-          kind: 'error',
-          text: err instanceof Error ? err.message : 'Agent request failed',
-        });
+        const msg = err instanceof Error ? err.message : 'Agent request failed';
+        setErrorNote(msg);
+        onCorePhaseChange?.('error');
       }
     } finally {
       setIsRunning(false);
@@ -237,6 +382,12 @@ export default function AgentPanel({
         headers: { 'x-ide-token': token },
       }).catch(() => {});
     }
+    try {
+      localStorage.removeItem(ACTIVE_TASK_KEY);
+    } catch {}
+    setIsRunning(false);
+    onCorePhaseChange?.('idle');
+    setStatusNote('Stopped by user.');
   };
 
   const handleApproval = async (approved: boolean) => {
@@ -249,6 +400,43 @@ export default function AgentPanel({
     setPendingApproval(null);
   };
 
+  const handleDiffDecision = async (
+    decision: 'accepted' | 'rejected',
+    artifactId?: string
+  ) => {
+    if (!token) return;
+    const body = artifactId
+      ? { artifactId, decision }
+      : { taskId: activeTaskId || undefined, decision };
+    if (!artifactId && !body.taskId) {
+      // Fall back to updating each diff artifact with an id
+      const diffIds = artifacts.filter((a) => a.kind === 'diff' && a.id).map((a) => a.id!);
+      for (const id of diffIds) {
+        await handleDiffDecision(decision, id);
+      }
+      return;
+    }
+    const res = await fetch('/api/ide/artifacts/diff', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'x-ide-token': token },
+      body: JSON.stringify(body),
+    });
+    if (res.ok) {
+      const data = await res.json();
+      const updatedSet = new Set<string>(data.updatedIds || []);
+      setArtifacts((prev) =>
+        prev.map((a) => {
+          if (a.kind === 'diff' && a.id && updatedSet.has(a.id)) {
+            const parsed = parseDiffContent(a.content);
+            return { ...a, content: JSON.stringify({ ...parsed, status: decision }) };
+          }
+          return a;
+        })
+      );
+      onWorkspaceMutated();
+    }
+  };
+
   const handleRestoreCheckpoint = async (checkpointId: string) => {
     if (!token) return;
     const res = await fetch('/api/ide/checkpoints', {
@@ -259,9 +447,13 @@ export default function AgentPanel({
     if (res.ok) {
       onWorkspaceMutated();
       loadCheckpoints();
-      appendLog({ kind: 'status', text: 'Workspace restored to checkpoint.' });
+      setStatusNote('Workspace restored to checkpoint.');
     }
   };
+
+  const hasPendingDiffs = artifacts.some(
+    (a) => a.kind === 'diff' && a.id && parseDiffContent(a.content).status === 'pending'
+  );
 
   return (
     <div className="flex flex-col h-full">
@@ -305,13 +497,7 @@ export default function AgentPanel({
           </div>
         )}
 
-        {contextLength <= 8192 && (
-          <div className="text-[11px] font-mono text-amber-300/90">
-            8k context may be tight for multi-file edits — 16k+ recommended.
-          </div>
-        )}
-
-        {/* Mode Switcher + Context Meter */}
+        {/* Mode Switcher + Context Meter + Always-visible Stop when running */}
         <div className="flex items-center justify-between gap-2">
           <div className="grid grid-cols-3 gap-1 bg-[var(--bg-base)] p-0.5 rounded-lg border border-[var(--border-subtle)]">
             {(['ask', 'plan', 'agent'] as AgentMode[]).map((m) => (
@@ -330,18 +516,28 @@ export default function AgentPanel({
             ))}
           </div>
 
-          <div className="text-[11px] font-mono text-[var(--text-muted)] tabular-nums">
+          <div className="flex items-center gap-2 text-[11px] font-mono text-[var(--text-muted)] tabular-nums">
             {stepInfo && <span>Step {stepInfo.step}/{stepInfo.maxSteps}</span>}
             {contextUsage && (
-              <span className="ml-2 text-[var(--accent-secondary)]">
+              <span className="text-[var(--accent-secondary)]">
                 {Math.round((contextUsage.used / contextUsage.max) * 100)}% ctx
               </span>
+            )}
+            {isRunning && (
+              <button
+                type="button"
+                onClick={handleStop}
+                className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-red-500/20 border border-red-500/40 text-red-200 hover:bg-red-500/30"
+              >
+                <Square className="w-2.5 h-2.5 fill-current" />
+                <span>Stop</span>
+              </button>
             )}
           </div>
         </div>
       </div>
 
-      {/* Sub-tabs: Run / Artifacts / Undo */}
+      {/* Sub-tabs */}
       <div className="grid grid-cols-3 border-b border-[var(--border-subtle)] text-[11px] font-mono shrink-0">
         <button
           type="button"
@@ -352,7 +548,7 @@ export default function AgentPanel({
               : 'border-transparent text-[var(--text-muted)]'
           }`}
         >
-          Activity
+          Timeline ({timeline.length})
         </button>
         <button
           type="button"
@@ -363,7 +559,7 @@ export default function AgentPanel({
               : 'border-transparent text-[var(--text-muted)]'
           }`}
         >
-          Artifacts ({artifacts.length})
+          Diffs & Artifacts ({artifacts.length})
         </button>
         <button
           type="button"
@@ -385,38 +581,76 @@ export default function AgentPanel({
       <div className="flex-1 overflow-y-auto custom-scrollbar p-3 space-y-2.5">
         {subTab === 'run' && (
           <>
-            {logs.length === 0 && (
+            {timeline.length === 0 && !statusNote && !errorNote && (
               <div className="text-xs text-[var(--text-muted)] text-center py-8">
                 {workspaceId
                   ? 'Describe what to build or inspect.'
                   : 'Open a workspace folder first.'}
               </div>
             )}
-            {logs.map((entry) => (
-              <div
-                key={entry.id}
-                className={`rounded-xl p-2.5 text-xs border ${
-                  entry.kind === 'error'
-                    ? 'bg-red-950/40 border-red-500/30 text-red-200'
-                    : entry.kind === 'tool_call'
-                    ? 'bg-[var(--bg-base)] border-[var(--border-subtle)] font-mono text-[11px] text-[var(--accent-secondary)]'
-                    : entry.kind === 'tool_result'
-                    ? `bg-[var(--bg-base)] border-[var(--border-subtle)] font-mono text-[11px] ${
-                        entry.ok ? 'text-[var(--text-secondary)]' : 'text-red-300'
-                      }`
-                    : 'bg-[var(--bg-elevated)] border-[var(--border-subtle)] text-[var(--text-primary)]'
-                }`}
-              >
-                {entry.kind === 'assistant' ? (
-                  <ReactMarkdown remarkPlugins={[remarkGfm]}>{entry.text}</ReactMarkdown>
-                ) : (
-                  <div className="flex items-start gap-1.5 break-all">
-                    {entry.kind === 'tool_call' && <Wrench className="w-3.5 h-3.5 shrink-0 mt-0.5" />}
-                    <span>{entry.text}</span>
+
+            {/* Glowing Expandable Step Timeline */}
+            <div className="relative pl-3 border-l border-[var(--accent-primary)]/35 space-y-2.5">
+              {timeline.map((item) => (
+                <details
+                  key={item.step}
+                  open={item.step === timeline[timeline.length - 1]?.step}
+                  className="group/step relative rounded-xl bg-[var(--bg-base)] border border-[var(--border-subtle)] overflow-hidden"
+                >
+                  <summary className="cursor-pointer px-3 py-2 flex items-center justify-between text-xs select-none hover:bg-white/[0.03]">
+                    <span className="flex items-center gap-2 font-mono text-[var(--text-primary)]">
+                      <ChevronRight className="w-3.5 h-3.5 text-[var(--accent-secondary)] transition-transform group-open/step:rotate-90" />
+                      <span>Step {item.step}</span>
+                    </span>
+                    <span className="text-[10px] font-mono text-[var(--text-muted)]">
+                      {item.calls.length} {item.calls.length === 1 ? 'tool' : 'tools'}
+                    </span>
+                  </summary>
+
+                  <div className="px-3 pb-2.5 pt-1 border-t border-[var(--border-subtle)] space-y-2">
+                    {item.calls.map((c, idx) => (
+                      <div
+                        key={idx}
+                        className="rounded-lg bg-[var(--bg-surface)] border border-[var(--border-subtle)] p-2 text-[11px] font-mono space-y-1"
+                      >
+                        <div className="flex items-center gap-1.5 text-[var(--accent-secondary)] break-all">
+                          <Wrench className="w-3 h-3 shrink-0" />
+                          <span>{c.name}({c.args})</span>
+                        </div>
+                        {c.result && (
+                          <div
+                            className={`text-[10px] break-all ${
+                              c.ok ? 'text-[var(--text-secondary)]' : 'text-red-300'
+                            }`}
+                          >
+                            {c.result}
+                          </div>
+                        )}
+                      </div>
+                    ))}
+                    {item.assistantText && (
+                      <div className="text-xs text-[var(--text-primary)] leading-relaxed pt-1">
+                        <ReactMarkdown remarkPlugins={[remarkGfm]}>
+                          {item.assistantText}
+                        </ReactMarkdown>
+                      </div>
+                    )}
                   </div>
-                )}
+                </details>
+              ))}
+            </div>
+
+            {statusNote && (
+              <div className="px-3 py-2 rounded-xl bg-emerald-500/10 border border-emerald-500/25 text-xs text-emerald-200">
+                {statusNote}
               </div>
-            ))}
+            )}
+
+            {errorNote && (
+              <div className="px-3 py-2 rounded-xl bg-red-950/50 border border-red-500/35 text-xs text-red-200">
+                {errorNote}
+              </div>
+            )}
 
             {pendingPlanText && !isRunning && (
               <div className="p-3 rounded-xl bg-[var(--accent-primary)]/12 border border-[var(--border-active)] space-y-2">
@@ -427,10 +661,7 @@ export default function AgentPanel({
                   type="button"
                   onClick={() => {
                     setMode('agent');
-                    runPrompt(
-                      `Execute the approved plan:\n\n${pendingPlanText}`,
-                      'agent'
-                    );
+                    runPrompt(`Execute the approved plan:\n\n${pendingPlanText}`, 'agent');
                   }}
                   className="w-full py-1.5 rounded-lg bg-[var(--accent-primary)] hover:bg-[var(--accent-primary-hover)] text-white text-xs font-medium"
                 >
@@ -473,36 +704,100 @@ export default function AgentPanel({
 
         {subTab === 'artifacts' && (
           <div className="space-y-2.5">
+            {hasPendingDiffs && (
+              <div className="flex items-center gap-2 pb-1">
+                <button
+                  type="button"
+                  onClick={() => handleDiffDecision('accepted')}
+                  className="flex-1 inline-flex items-center justify-center gap-1 py-1.5 rounded-lg bg-emerald-600/20 hover:bg-emerald-600/30 border border-emerald-500/35 text-emerald-200 text-xs font-medium"
+                >
+                  <Check className="w-3.5 h-3.5" />
+                  Accept All
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleDiffDecision('rejected')}
+                  className="flex-1 inline-flex items-center justify-center gap-1 py-1.5 rounded-lg bg-red-500/15 hover:bg-red-500/25 border border-red-500/30 text-red-200 text-xs font-medium"
+                >
+                  <X className="w-3.5 h-3.5" />
+                  Reject All
+                </button>
+              </div>
+            )}
+
             {artifacts.length === 0 ? (
               <div className="text-xs text-[var(--text-muted)] text-center py-8">
-                No artifacts yet
+                No diffs or artifacts yet
               </div>
             ) : (
-              artifacts.map((art, i) => (
-                <div
-                  key={art.id || i}
-                  className="p-2.5 rounded-xl bg-[var(--bg-base)] border border-[var(--border-subtle)] space-y-1.5"
-                >
-                  <div className="flex items-center gap-1.5 text-xs font-medium text-[var(--text-primary)]">
-                    {art.kind === 'diff' && <FileDiff className="w-3.5 h-3.5 text-[var(--accent-secondary)]" />}
-                    {art.kind === 'screenshot' && <Camera className="w-3.5 h-3.5 text-[var(--accent-primary)]" />}
-                    {art.kind === 'plan' && <ClipboardList className="w-3.5 h-3.5 text-[var(--accent-primary)]" />}
-                    <span>{art.title}</span>
+              artifacts.map((art, i) => {
+                const parsedDiff = art.kind === 'diff' ? parseDiffContent(art.content) : null;
+                return (
+                  <div
+                    key={art.id || i}
+                    className="p-2.5 rounded-xl bg-[var(--bg-base)] border border-[var(--border-subtle)] space-y-2"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-1.5 text-xs font-medium text-[var(--text-primary)] min-w-0">
+                        {art.kind === 'diff' && <FileDiff className="w-3.5 h-3.5 text-[var(--accent-secondary)] shrink-0" />}
+                        {art.kind === 'screenshot' && <Camera className="w-3.5 h-3.5 text-[var(--accent-primary)] shrink-0" />}
+                        {art.kind === 'plan' && <ClipboardList className="w-3.5 h-3.5 text-[var(--accent-primary)] shrink-0" />}
+                        <span className="truncate">{art.title}</span>
+                      </div>
+
+                      {parsedDiff && (
+                        <span
+                          className={`text-[10px] font-mono px-1.5 py-0.5 rounded capitalize ${
+                            parsedDiff.status === 'accepted'
+                              ? 'bg-emerald-500/15 text-emerald-300'
+                              : parsedDiff.status === 'rejected'
+                              ? 'bg-red-500/15 text-red-300'
+                              : 'bg-white/5 text-[var(--text-muted)]'
+                          }`}
+                        >
+                          {parsedDiff.status}
+                        </span>
+                      )}
+                    </div>
+
+                    {art.kind === 'screenshot' ? (
+                      // eslint-disable-next-line @next/next/no-img-element
+                      <img
+                        src={`/api/ide/artifacts/screenshot?file=${encodeURIComponent(art.content)}`}
+                        alt={art.title}
+                        className="w-full rounded-lg border border-[var(--border-subtle)]"
+                      />
+                    ) : (
+                      <pre className="text-[11px] font-mono text-[var(--text-secondary)] whitespace-pre-wrap max-h-40 overflow-y-auto custom-scrollbar">
+                        {parsedDiff ? parsedDiff.diffText : art.content}
+                      </pre>
+                    )}
+
+                    {parsedDiff && art.id && (
+                      <div className="flex items-center gap-2 pt-1">
+                        <button
+                          type="button"
+                          onClick={() => handleDiffDecision('accepted', art.id)}
+                          disabled={parsedDiff.status === 'accepted'}
+                          className="flex-1 inline-flex items-center justify-center gap-1 py-1 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-200 text-[11px] disabled:opacity-40"
+                        >
+                          <Check className="w-3 h-3" />
+                          Accept
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleDiffDecision('rejected', art.id)}
+                          disabled={parsedDiff.status === 'rejected'}
+                          className="flex-1 inline-flex items-center justify-center gap-1 py-1 rounded-lg bg-red-500/15 hover:bg-red-500/25 text-red-200 text-[11px] disabled:opacity-40"
+                        >
+                          <X className="w-3 h-3" />
+                          Reject
+                        </button>
+                      </div>
+                    )}
                   </div>
-                  {art.kind === 'screenshot' ? (
-                    // eslint-disable-next-line @next/next/no-img-element
-                    <img
-                      src={`/api/ide/artifacts/screenshot?file=${encodeURIComponent(art.content)}`}
-                      alt={art.title}
-                      className="w-full rounded-lg border border-[var(--border-subtle)]"
-                    />
-                  ) : (
-                    <pre className="text-[11px] font-mono text-[var(--text-secondary)] whitespace-pre-wrap max-h-40 overflow-y-auto custom-scrollbar">
-                      {art.content}
-                    </pre>
-                  )}
-                </div>
-              ))
+                );
+              })
             )}
           </div>
         )}
@@ -569,7 +864,7 @@ export default function AgentPanel({
             disabled={!workspaceId || (!isRunning && !prompt.trim())}
             className={`px-3 rounded-xl flex items-center justify-center shrink-0 transition-colors ${
               isRunning
-                ? 'bg-[var(--accent-secondary)] text-[#07070b]'
+                ? 'bg-red-500 text-white hover:bg-red-600'
                 : 'bg-[var(--accent-primary)] hover:bg-[var(--accent-primary-hover)] text-white disabled:opacity-40'
             }`}
             title={isRunning ? 'Stop agent' : 'Run agent'}

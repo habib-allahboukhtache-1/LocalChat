@@ -17,6 +17,7 @@ import type { FileNode } from '@/app/api/ide/files/route';
 interface FileTreeProps {
   nodes: FileNode[];
   activePath: string | null;
+  touchedFiles?: Record<string, 'read' | 'write'>;
   onSelectFile: (path: string) => void;
   onCreate: (path: string, kind: 'file' | 'dir') => Promise<void>;
   onRename: (oldPath: string, newPath: string) => Promise<void>;
@@ -26,6 +27,7 @@ interface FileTreeProps {
 export default function FileTree({
   nodes,
   activePath,
+  touchedFiles = {},
   onSelectFile,
   onCreate,
   onRename,
@@ -76,14 +78,19 @@ export default function FileTree({
     const isOpen = !!expanded[node.path];
     const isActive = activePath === node.path;
     const isRenaming = renamingPath === node.path;
+    const touchKind = touchedFiles[node.path];
 
     return (
       <div key={node.path}>
         <div
           onClick={() => (isDir ? toggleDir(node.path) : onSelectFile(node.path))}
           style={{ paddingLeft: `${8 + depth * 14}px` }}
-          className={`group flex items-center justify-between pr-2 py-1 text-xs rounded-lg cursor-pointer transition-colors ${
-            isActive
+          className={`group flex items-center justify-between pr-2 py-1 text-xs rounded-lg cursor-pointer transition-all ${
+            touchKind === 'write'
+              ? 'bg-[var(--accent-primary)]/20 text-[var(--text-primary)] ring-1 ring-[var(--accent-primary)]/50 shadow-[0_0_12px_rgba(139,92,246,0.28)]'
+              : touchKind === 'read'
+              ? 'bg-[var(--accent-secondary)]/15 text-[var(--text-primary)] ring-1 ring-[var(--accent-secondary)]/45 shadow-[0_0_12px_rgba(34,211,238,0.22)]'
+              : isActive
               ? 'bg-[var(--accent-primary)]/18 text-[var(--text-primary)]'
               : 'text-[var(--text-secondary)] hover:bg-white/[0.04] hover:text-[var(--text-primary)]'
           }`}
