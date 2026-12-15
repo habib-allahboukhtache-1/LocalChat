@@ -13,13 +13,22 @@ import {
   FileDiff,
   Camera,
   ClipboardList,
-  Terminal,
   Wrench,
   ChevronRight,
+  Brain,
+  Sparkles,
+  ShieldAlert,
 } from 'lucide-react';
 import type { AgentMode } from '@/lib/ide/tools';
 import type { AgentCorePhase, AgentEvent } from '@/lib/ide/agentRunner';
 import type { ModelInfo } from '@/lib/providers/types';
+
+export interface AgentTelemetry {
+  model: string;
+  contextUsed: number | null;
+  contextMax: number;
+  tokensPerSec: number | null;
+}
 
 interface AgentPanelProps {
   workspaceId: string | null;
@@ -30,6 +39,7 @@ interface AgentPanelProps {
   onFileTouched?: (filePath: string, action: 'read' | 'write') => void;
   onOutputLog?: (line: string) => void;
   onProblemDetected?: (msg: string) => void;
+  onTelemetryChange?: (telemetry: AgentTelemetry) => void;
 }
 
 interface StepTimelineItem {
@@ -61,6 +71,41 @@ interface CheckpointItem {
 
 const ACTIVE_TASK_KEY = 'localchat_ide_active_task';
 
+const STARTER_TASKS: Array<{ title: string; subtitle: string; prompt: string; mode: AgentMode }> = [
+  {
+    title: 'Explain this project',
+    subtitle: 'Map entry points, stack & architecture',
+    prompt: 'Explain this project architecture, key directories, and entry points.',
+    mode: 'ask',
+  },
+  {
+    title: 'Fix the build',
+    subtitle: 'Check diagnostics & repair errors',
+    prompt: 'Inspect the project for build, TypeScript, or lint errors and fix them.',
+    mode: 'agent',
+  },
+  {
+    title: 'Add a feature',
+    subtitle: 'Plan & implement a new capability',
+    prompt: 'Propose and implement a useful small feature or UI improvement for this project.',
+    mode: 'plan',
+  },
+  {
+    title: 'Review for bugs',
+    subtitle: 'Audit edge cases & error handling',
+    prompt: 'Review the main source files for potential bugs, unhandled errors, or edge cases.',
+    mode: 'ask',
+  },
+];
+
+function splitThoughtAndReply(text: string): { thought: string | null; reply: string } {
+  const match = text.match(/<think>([\s\S]*?)<\/think>/i);
+  if (!match) return { thought: null, reply: text };
+  const thought = match[1].trim();
+  const reply = text.replace(/<think>[\s\S]*?<\/think>/gi, '').trim();
+  return { thought: thought || null, reply };
+}
+
 function parseDiffContent(content: string): ParsedDiff {
   try {
     const parsed = JSON.parse(content);
@@ -85,6 +130,7 @@ export default function AgentPanel({
   onFileTouched,
   onOutputLog,
   onProblemDetected,
+  onTelemetryChange,
 }: AgentPanelProps) {
   const [models, setModels] = useState<ModelInfo[]>([]);
   const [selectedModel, setSelectedModel] = useState<string>('');
@@ -98,6 +144,24 @@ export default function AgentPanel({
   const [activeTaskId, setActiveTaskId] = useState<string | null>(null);
   const [stepInfo, setStepInfo] = useState<{ step: number; maxSteps: number } | null>(null);
   const [contextUsage, setContextUsage] = useState<{ used: number; max: number } | null>(null);
+  const [tokensPerSec, setTokensPerSec] = useState<number | null>(null);
+  const runStartRef = useRef<number | null>(null);
+  const outputCharsRef = useRef<number>(0);
+
+  useEffect(() => {
+    if (isRunning) {
+      runStartRef.current = Date.now();
+    }
+  }, [isRunning]);
+
+  useEffect(() => {
+    onTelemetryChange?.({
+      model: selectedModel,
+      contextUsed: contextUsage?.used ?? null,
+      contextMax: contextUsage?.max ?? contextLength,
+      tokensPerSec,
+    });
+  }, [selectedModel, contextUsage, contextLength, tokensPerSec, onTelemetryChange]);
 
   const [pendingApproval, setPendingApproval] = useState<{
     taskId: string;
@@ -179,6 +243,11 @@ export default function AgentPanel({
         });
       } else if (evt.type === 'assistant') {
         onOutputLog?.(`[assistant] ${evt.content.slice(0, 140)}`);
+        outputCharsRef.current += evt.content.length;
+        if (runStartRef.current) {
+          const elapsedSec = Math.max(0.25, (Date.now() - runStartRef.current) / 1000);
+          setTokensPerSec(Math.max(1, (outputCharsRef.current / 4) / elapsedSec));
+        }
         setTimeline((prev) => {
           if (prev.length === 0) return [{ step: 1, calls: [], assistantText: evt.content }];
           const copy = [...prev];
@@ -284,6 +353,8 @@ export default function AgentPanel({
 
         if (data.task.status === 'running' || data.task.status === 'awaiting_approval' || data.task.status === 'queued') {
           setIsRunning(true);
+    outputCharsRef.current = 0;
+    setTokensPerSec(null);
           setActiveTaskId(savedId);
         }
 
@@ -314,6 +385,8 @@ export default function AgentPanel({
     if (!text || !workspaceId || !token || !selectedModel || isRunning) return;
 
     setIsRunning(true);
+    outputCharsRef.current = 0;
+    setTokensPerSec(null);
     setPendingApproval(null);
     setPendingPlanText(null);
     setStepInfo(null);
@@ -582,62 +655,141 @@ export default function AgentPanel({
         {subTab === 'run' && (
           <>
             {timeline.length === 0 && !statusNote && !errorNote && (
-              <div className="text-xs text-[var(--text-muted)] text-center py-8">
-                {workspaceId
-                  ? 'Describe what to build or inspect.'
-                  : 'Open a workspace folder first.'}
+              <div className="py-4 space-y-3">
+                <div className="text-center space-y-1 px-2">
+                  <div className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-[var(--accent-primary)]/10 border border-[var(--border-active)] text-[11px] font-mono text-violet-200">
+                    <Sparkles className="w-3 h-3 text-[var(--accent-primary)]" />
+                    <span>{workspaceId ? 'Ready for local tasks' : 'No workspace open'}</span>
+                  </div>
+                  <p className="text-xs text-[var(--text-muted)]">
+                    {workspaceId
+                      ? 'Pick a starter task or describe what to build.'
+                      : 'Open a workspace folder first to run the agent.'}
+                  </p>
+                </div>
+
+                {workspaceId && (
+                  <div className="grid grid-cols-1 gap-2">
+                    {STARTER_TASKS.map((task) => (
+                      <button
+                        key={task.title}
+                        type="button"
+                        disabled={!selectedModel || isRunning}
+                        onClick={() => {
+                          setMode(task.mode);
+                          runPrompt(task.prompt, task.mode);
+                        }}
+                        className="group w-full text-left p-2.5 rounded-xl bg-[var(--bg-base)] border border-[var(--border-subtle)] hover:border-[var(--border-active)] hover:bg-white/[0.03] transition-all disabled:opacity-45 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-primary)]"
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-xs font-medium text-[var(--text-primary)] group-hover:text-violet-200 transition-colors">
+                            {task.title}
+                          </span>
+                          <span className="text-[10px] font-mono uppercase px-1.5 py-0.5 rounded bg-white/[0.05] text-[var(--text-muted)]">
+                            {task.mode}
+                          </span>
+                        </div>
+                        <div className="text-[11px] text-[var(--text-muted)] mt-0.5">
+                          {task.subtitle}
+                        </div>
+                      </button>
+                    ))}
+                  </div>
+                )}
               </div>
             )}
 
             {/* Glowing Expandable Step Timeline */}
             <div className="relative pl-3 border-l border-[var(--accent-primary)]/35 space-y-2.5">
-              {timeline.map((item) => (
-                <details
-                  key={item.step}
-                  open={item.step === timeline[timeline.length - 1]?.step}
-                  className="group/step relative rounded-xl bg-[var(--bg-base)] border border-[var(--border-subtle)] overflow-hidden"
-                >
-                  <summary className="cursor-pointer px-3 py-2 flex items-center justify-between text-xs select-none hover:bg-white/[0.03]">
-                    <span className="flex items-center gap-2 font-mono text-[var(--text-primary)]">
-                      <ChevronRight className="w-3.5 h-3.5 text-[var(--accent-secondary)] transition-transform group-open/step:rotate-90" />
-                      <span>Step {item.step}</span>
-                    </span>
-                    <span className="text-[10px] font-mono text-[var(--text-muted)]">
-                      {item.calls.length} {item.calls.length === 1 ? 'tool' : 'tools'}
-                    </span>
-                  </summary>
+              {timeline.map((item) => {
+                const parsed = item.assistantText
+                  ? splitThoughtAndReply(item.assistantText)
+                  : { thought: null, reply: '' };
 
-                  <div className="px-3 pb-2.5 pt-1 border-t border-[var(--border-subtle)] space-y-2">
-                    {item.calls.map((c, idx) => (
-                      <div
-                        key={idx}
-                        className="rounded-lg bg-[var(--bg-surface)] border border-[var(--border-subtle)] p-2 text-[11px] font-mono space-y-1"
-                      >
-                        <div className="flex items-center gap-1.5 text-[var(--accent-secondary)] break-all">
-                          <Wrench className="w-3 h-3 shrink-0" />
-                          <span>{c.name}({c.args})</span>
-                        </div>
-                        {c.result && (
-                          <div
-                            className={`text-[10px] break-all ${
-                              c.ok ? 'text-[var(--text-secondary)]' : 'text-red-300'
-                            }`}
-                          >
-                            {c.result}
+                return (
+                  <details
+                    key={item.step}
+                    open={item.step === timeline[timeline.length - 1]?.step}
+                    className="group/step relative rounded-xl bg-[var(--bg-base)] border border-[var(--border-subtle)] overflow-hidden"
+                  >
+                    <summary className="cursor-pointer px-3 py-2 flex items-center justify-between text-xs select-none hover:bg-white/[0.03]">
+                      <span className="flex items-center gap-2 font-mono text-[var(--text-primary)]">
+                        <ChevronRight className="w-3.5 h-3.5 text-[var(--accent-secondary)] transition-transform group-open/step:rotate-90" />
+                        <span className="px-1.5 py-0.5 rounded bg-[var(--accent-primary)]/15 text-violet-200 text-[10px]">
+                          STEP {item.step}
+                        </span>
+                      </span>
+                      <span className="text-[10px] font-mono text-[var(--text-muted)]">
+                        {item.calls.length} {item.calls.length === 1 ? 'tool' : 'tools'}
+                      </span>
+                    </summary>
+
+                    <div className="px-3 pb-2.5 pt-1.5 border-t border-[var(--border-subtle)] space-y-2">
+                      {/* Tool calls */}
+                      {item.calls.map((c, idx) => (
+                        <div
+                          key={idx}
+                          className={`rounded-lg border p-2 text-[11px] font-mono space-y-1 ${
+                            c.ok === false
+                              ? 'bg-red-950/30 border-red-500/35'
+                              : 'bg-[#0c0c14] border-[var(--accent-secondary)]/25'
+                          }`}
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <div className="flex items-center gap-1.5 text-[var(--accent-secondary)] break-all min-w-0">
+                              <Wrench className="w-3 h-3 shrink-0" />
+                              <span className="font-semibold">{c.name}</span>
+                              <span className="text-[var(--text-muted)] truncate">{c.args}</span>
+                            </div>
+                            {c.result !== undefined && (
+                              <span
+                                className={`text-[10px] px-1.5 py-0.5 rounded shrink-0 ${
+                                  c.ok
+                                    ? 'bg-emerald-500/15 text-emerald-300'
+                                    : 'bg-red-500/15 text-red-300'
+                                }`}
+                              >
+                                {c.ok ? 'ok' : 'err'}
+                              </span>
+                            )}
                           </div>
-                        )}
-                      </div>
-                    ))}
-                    {item.assistantText && (
-                      <div className="text-xs text-[var(--text-primary)] leading-relaxed pt-1">
-                        <ReactMarkdown remarkPlugins={[remarkGfm]}>
-                          {item.assistantText}
-                        </ReactMarkdown>
-                      </div>
-                    )}
-                  </div>
-                </details>
-              ))}
+                          {c.result && (
+                            <div
+                              className={`text-[10px] break-all pl-4 ${
+                                c.ok ? 'text-[var(--text-secondary)]' : 'text-red-300'
+                              }`}
+                            >
+                              {c.result}
+                            </div>
+                          )}
+                        </div>
+                      ))}
+
+                      {/* Distinct Thought block */}
+                      {parsed.thought && (
+                        <details className="rounded-lg bg-violet-950/25 border border-violet-500/30 p-2 text-[11px]">
+                          <summary className="cursor-pointer flex items-center gap-1.5 font-mono text-violet-300 select-none">
+                            <Brain className="w-3 h-3 shrink-0" />
+                            <span>Thought</span>
+                          </summary>
+                          <div className="mt-1.5 text-[var(--text-secondary)] whitespace-pre-wrap leading-relaxed font-mono text-[10px]">
+                            {parsed.thought}
+                          </div>
+                        </details>
+                      )}
+
+                      {/* Assistant Reply */}
+                      {parsed.reply && (
+                        <div className="text-xs text-[var(--text-primary)] leading-relaxed pt-1">
+                          <ReactMarkdown remarkPlugins={[remarkGfm]}>
+                            {parsed.reply}
+                          </ReactMarkdown>
+                        </div>
+                      )}
+                    </div>
+                  </details>
+                );
+              })}
             </div>
 
             {statusNote && (
@@ -671,10 +823,15 @@ export default function AgentPanel({
             )}
 
             {pendingApproval && (
-              <div className="p-3 rounded-xl bg-amber-950/50 border border-amber-500/40 space-y-2.5">
-                <div className="flex items-center gap-1.5 text-xs font-semibold text-amber-200">
-                  <Terminal className="w-3.5 h-3.5" />
-                  <span>Command Approval Required</span>
+              <div className="p-3 rounded-xl bg-amber-950/45 border border-amber-500/45 shadow-[0_0_20px_rgba(245,158,11,0.12)] space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-1.5 text-xs font-semibold text-amber-200">
+                    <ShieldAlert className="w-3.5 h-3.5 text-amber-400" />
+                    <span>Approval Required</span>
+                  </div>
+                  <span className="text-[10px] font-mono uppercase px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300">
+                    {pendingApproval.tool}
+                  </span>
                 </div>
                 <pre className="p-2 rounded-lg bg-black/40 text-[11px] font-mono text-amber-100 overflow-x-auto">
                   {pendingApproval.command}
