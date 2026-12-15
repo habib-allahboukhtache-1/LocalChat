@@ -116,12 +116,23 @@ export default function CommandPalette({ conversations }: CommandPaletteProps) {
       },
       {
         kind: 'action',
+        id: 'act-ide',
+        label: 'Switch to Agentic IDE',
+        hint: 'Open /ide workspace without losing chat',
+        icon: <Cpu className="w-4 h-4 text-[var(--accent-secondary)]" />,
+        onSelect: () => {
+          router.push('/ide');
+          setIsOpen(false);
+        },
+      },
+      {
+        kind: 'action',
         id: 'act-runtimes',
         label: 'Scan Local Runtimes',
-        hint: 'Return to startup hardware scanner',
+        hint: 'Check local models and providers',
         icon: <Radio className="w-4 h-4 text-[var(--accent-secondary)]" />,
         onSelect: () => {
-          router.push('/');
+          router.push('/models');
           setIsOpen(false);
         },
       },

@@ -29,6 +29,7 @@ import ModelSelector from './ModelSelector';
 import MessageInput from './MessageInput';
 import NeuralField from './NeuralField';
 import SpotlightCard from './SpotlightCard';
+import ModeSwitchBar from './ModeSwitchBar';
 import { useShortcutLabel } from '@/lib/useShortcutLabel';
 import type { ModelInfo } from '@/lib/providers/types';
 
@@ -161,6 +162,27 @@ export default function ChatArea({
   const userStoppedRef = useRef(false);
   const thinkingStartRef = useRef<number | null>(null);
   const headerRef = useRef<HTMLElement>(null);
+
+  // Draft persistence across Chat <-> IDE switching
+  const draftKey = `localchat_draft_${conversationId || 'new'}`;
+  useEffect(() => {
+    const t = setTimeout(() => {
+      try {
+        const saved = localStorage.getItem(draftKey);
+        if (saved && !input) setInput(saved);
+      } catch {}
+    }, 0);
+    return () => clearTimeout(t);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [draftKey]);
+
+  const handleInputChange = (val: string) => {
+    setInput(val);
+    try {
+      if (val) localStorage.setItem(draftKey, val);
+      else localStorage.removeItem(draftKey);
+    } catch {}
+  };
 
   useEffect(() => {
     const timer = setTimeout(() => {
@@ -385,7 +407,12 @@ export default function ChatArea({
       }
     } else {
       currentMessages.push({ role: 'user', content: textToSend });
-      if (overridePrompt === undefined) setInput('');
+      if (overridePrompt === undefined) {
+        setInput('');
+        try {
+          localStorage.removeItem(draftKey);
+        } catch {}
+      }
     }
 
     setMessages(currentMessages);
@@ -616,6 +643,8 @@ export default function ChatArea({
             disabled={isGenerating}
           />
         </div>
+
+        <ModeSwitchBar className="hidden md:inline-flex" />
 
         {/* Live Telemetry Strip (only real values) */}
         <div className="hidden lg:flex items-center gap-3 px-3 py-1 rounded-full bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-[11px] font-mono text-[var(--text-secondary)] tabular-nums">
@@ -1008,7 +1037,7 @@ export default function ChatArea({
       {/* Floating Input Dock */}
       <MessageInput
         value={input}
-        onChange={setInput}
+        onChange={handleInputChange}
         onSubmit={() => handleSubmit()}
         onStop={handleStop}
         isGenerating={isGenerating}
