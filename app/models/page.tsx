@@ -99,7 +99,7 @@ export default function ModelsScannerPage() {
 
       <header className="relative z-10 w-full max-w-5xl flex items-center justify-between gap-3">
         <Link href="/" className="text-sm font-semibold text-[var(--text-primary)] tracking-wide">
-          LocalChat
+          Locally
         </Link>
 
         <ModeSwitchBar />

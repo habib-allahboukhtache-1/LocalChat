@@ -14,8 +14,8 @@ const geistMono = Geist_Mono({
 });
 
 export const metadata: Metadata = {
-  title: "LocalChat",
-  description: "A fast, privacy-focused local AI chat interface.",
+  title: "Locally",
+  description: "Privacy-first local AI workspace: streaming chat and an agentic IDE running on your own hardware.",
 };
 
 export default function RootLayout({ children }: LayoutProps<"/">) {

@@ -47,7 +47,7 @@ export default function HomeHub() {
       <header className="relative z-10 w-full max-w-6xl flex items-center justify-between gap-4">
         <div className="flex items-center gap-2.5">
           <CoreOrb state={orbState} size="xs" />
-          <span className="font-semibold text-sm tracking-wide">LocalChat</span>
+          <span className="font-semibold text-sm tracking-wide">Locally</span>
         </div>
 
         <ModeSwitchBar />
@@ -139,7 +139,7 @@ export default function HomeHub() {
             </div>
 
             <h2 className="text-xl font-semibold text-[var(--text-primary)] mb-1.5">
-              LocalChat
+              Locally Chat
             </h2>
             <p className="text-sm text-[var(--text-secondary)] leading-relaxed mb-4">
               Fast streaming chat with reasoning collapse, live tok/s &amp; TTFT telemetry, model switching, and SQLite history.

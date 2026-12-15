@@ -104,7 +104,7 @@ export default function CoreOrb({ state, size = 'md', className = '', label, lay
       data-paused={isHidden ? 'true' : 'false'}
       data-state={state}
       role="img"
-      aria-label={label || `LocalChat Core status: ${meta.label}`}
+      aria-label={label || `Locally Core status: ${meta.label}`}
     >
       {/* Ambient radial halo (GPU opacity/transform only, no blur filter animation) */}
       <motion.div

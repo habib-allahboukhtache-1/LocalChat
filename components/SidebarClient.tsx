@@ -306,7 +306,7 @@ export default function SidebarClient({
           className="flex items-center gap-2.5 text-[var(--text-primary)] hover:opacity-90 transition-opacity"
         >
           <CoreOrb state="idle" size="xs" />
-          <span className="font-semibold text-sm tracking-wide">LocalChat</span>
+          <span className="font-semibold text-sm tracking-wide">Locally</span>
         </button>
 
         <button
