@@ -2,6 +2,8 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react';
 import Editor, { type Monaco } from '@monaco-editor/react';
+
+type StandaloneEditor = Parameters<NonNullable<React.ComponentProps<typeof Editor>['onMount']>>[0];
 import { motion } from 'motion/react';
 import {
   FolderOpen,
@@ -25,6 +27,7 @@ import {
   Columns2,
   AlertCircle,
   ScrollText,
+  RefreshCw,
 } from 'lucide-react';
 import CoreOrb, { type CoreState } from '@/components/CoreOrb';
 import NeuralField from '@/components/NeuralField';
@@ -41,6 +44,7 @@ import IdeCommandPalette from './IdeCommandPalette';
 import FolderPickerModal from './FolderPickerModal';
 import type { FileNode } from '@/app/api/ide/files/route';
 import type { SearchMatch } from '@/app/api/ide/search/route';
+import type { IdeDiagnostic } from '@/app/api/ide/diagnostics/route';
 
 interface WorkspaceRecord {
   id: string;
@@ -94,7 +98,27 @@ function getMonacoLanguage(filePath: string): string {
   return (ext && map[ext]) || 'plaintext';
 }
 
-function defineLocalChatTheme(monaco: Monaco) {
+function configureMonaco(monaco: Monaco) {
+  // Disable Monaco's built-in TS/JS validation to prevent false red squiggles when
+  // workspace tsconfig / node_modules/@types are not loaded in the browser worker.
+  // Real diagnostics come from backend `tsc --noEmit` + `eslint` in the Problems panel.
+  monaco.languages.typescript.typescriptDefaults.setDiagnosticsOptions({
+    noSemanticValidation: true,
+    noSyntaxValidation: true,
+    noSuggestionDiagnostics: true,
+  });
+  monaco.languages.typescript.javascriptDefaults.setDiagnosticsOptions({
+    noSemanticValidation: true,
+    noSyntaxValidation: true,
+    noSuggestionDiagnostics: true,
+  });
+  monaco.languages.typescript.typescriptDefaults.setCompilerOptions({
+    jsx: monaco.languages.typescript.JsxEmit.ReactJSX,
+    target: monaco.languages.typescript.ScriptTarget.ESNext,
+    moduleResolution: monaco.languages.typescript.ModuleResolutionKind.NodeJs,
+    allowNonTsExtensions: true,
+  });
+
   monaco.editor.defineTheme('localchat-void', {
     base: 'vs-dark',
     inherit: true,
@@ -176,8 +200,12 @@ export default function IdeWorkspaceClient() {
   const [isGitRepo, setIsGitRepo] = useState(false);
 
   const [bottomTab, setBottomTab] = useState<'terminal' | 'problems' | 'output'>('terminal');
-  const [problems, setProblems] = useState<string[]>([]);
+  const [diagnostics, setDiagnostics] = useState<IdeDiagnostic[]>([]);
+  const [loadingDiagnostics, setLoadingDiagnostics] = useState(false);
+  const [runtimeProblems, setRuntimeProblems] = useState<string[]>([]);
   const [outputLogs, setOutputLogs] = useState<string[]>([]);
+
+  const editorRef = useRef<StandaloneEditor | null>(null);
 
   const [rightTab, setRightTab] = useState<'agent' | 'preview'>('agent');
   const [previewUrl, setPreviewUrl] = useState('http://127.0.0.1:4173');
@@ -364,14 +392,33 @@ export default function IdeWorkspaceClient() {
     } catch {}
   }, [activeWorkspace, tabs, activeTabPath, splitTabPath, activeView]);
 
+  const refreshDiagnostics = useCallback(
+    async (wsId: string) => {
+      setLoadingDiagnostics(true);
+      try {
+        const res = await ideFetch(`/api/ide/diagnostics?workspaceId=${encodeURIComponent(wsId)}`);
+        if (res.ok) {
+          const data = await res.json();
+          setDiagnostics(data.diagnostics || []);
+        }
+      } catch {
+        // ignore
+      } finally {
+        setLoadingDiagnostics(false);
+      }
+    },
+    [ideFetch]
+  );
+
   useEffect(() => {
     if (!token || !activeWorkspace) return;
     const t = setTimeout(() => {
       refreshTree(activeWorkspace.id);
       refreshGit(activeWorkspace.id);
+      refreshDiagnostics(activeWorkspace.id);
     }, 0);
     return () => clearTimeout(t);
-  }, [token, activeWorkspace, refreshTree, refreshGit]);
+  }, [token, activeWorkspace, refreshTree, refreshGit, refreshDiagnostics]);
 
   const openWorkspacePath = async (targetPath: string) => {
     setWorkspaceError(null);
@@ -465,8 +512,9 @@ export default function IdeWorkspaceClient() {
         prev.map((t) => (t.path === tab.path ? { ...t, savedContent: t.content } : t))
       );
       refreshGit(activeWorkspace.id);
+      refreshDiagnostics(activeWorkspace.id);
     }
-  }, [activeWorkspace, activeTabPath, tabs, ideFetch, refreshGit]);
+  }, [activeWorkspace, activeTabPath, tabs, ideFetch, refreshGit, refreshDiagnostics]);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -1089,7 +1137,11 @@ export default function IdeWorkspaceClient() {
                   <Editor
                     height="100%"
                     theme="localchat-void"
-                    beforeMount={defineLocalChatTheme}
+                    path={activeTab.path}
+                    beforeMount={configureMonaco}
+                    onMount={(editor) => {
+                      editorRef.current = editor;
+                    }}
                     language={activeTab.isDiff ? 'diff' : getMonacoLanguage(activeTab.path)}
                     value={activeTab.content}
                     options={{
@@ -1138,7 +1190,8 @@ export default function IdeWorkspaceClient() {
                     <Editor
                       height="100%"
                       theme="localchat-void"
-                      beforeMount={defineLocalChatTheme}
+                      path={`split:${splitTab.path}`}
+                      beforeMount={configureMonaco}
                       language={splitTab.isDiff ? 'diff' : getMonacoLanguage(splitTab.path)}
                       value={splitTab.content}
                       options={{
@@ -1202,7 +1255,7 @@ export default function IdeWorkspaceClient() {
                       }`}
                     >
                       <AlertCircle className="w-3 h-3" />
-                      Problems ({problems.length})
+                      Problems ({diagnostics.length + runtimeProblems.length})
                     </button>
                     <button
                       type="button"
@@ -1228,15 +1281,65 @@ export default function IdeWorkspaceClient() {
                     )}
                     {bottomTab === 'problems' && (
                       <div className="h-full overflow-y-auto custom-scrollbar p-2.5 font-mono text-xs space-y-1">
-                        {problems.length === 0 ? (
+                        <div className="flex items-center justify-between pb-1.5 mb-1 border-b border-[var(--border-subtle)]">
+                          <span className="text-[11px] text-[var(--text-muted)]">
+                            Real diagnostics from tsc &amp; ESLint
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => activeWorkspace && refreshDiagnostics(activeWorkspace.id)}
+                            disabled={loadingDiagnostics}
+                            className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-white/5 hover:bg-white/10 text-[11px] text-[var(--text-secondary)]"
+                          >
+                            <RefreshCw className={`w-3 h-3 ${loadingDiagnostics ? 'animate-spin' : ''}`} />
+                            {loadingDiagnostics ? 'Scanning...' : 'Refresh'}
+                          </button>
+                        </div>
+
+                        {diagnostics.length === 0 && runtimeProblems.length === 0 ? (
                           <div className="text-[var(--text-muted)]">No problems detected.</div>
                         ) : (
-                          problems.map((p, idx) => (
-                            <div key={idx} className="text-red-300 flex items-start gap-2">
-                              <AlertCircle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
-                              <span>{p}</span>
-                            </div>
-                          ))
+                          <>
+                            {diagnostics.map((d, idx) => (
+                              <button
+                                key={`${d.file}-${d.line}-${idx}`}
+                                type="button"
+                                onClick={async () => {
+                                  await openFile(d.file);
+                                  setTimeout(() => {
+                                    editorRef.current?.revealLineInCenter(d.line);
+                                    editorRef.current?.setPosition({
+                                      lineNumber: d.line,
+                                      column: d.column,
+                                    });
+                                    editorRef.current?.focus();
+                                  }, 80);
+                                }}
+                                className="w-full text-left px-2 py-1 rounded hover:bg-white/[0.04] flex items-start gap-2"
+                              >
+                                <AlertCircle
+                                  className={`w-3.5 h-3.5 shrink-0 mt-0.5 ${
+                                    d.severity === 'error' ? 'text-red-400' : 'text-amber-400'
+                                  }`}
+                                />
+                                <span className="text-[var(--accent-secondary)] shrink-0">
+                                  {d.file}:{d.line}:{d.column}
+                                </span>
+                                <span className="text-[10px] px-1 rounded bg-white/5 text-[var(--text-muted)] shrink-0">
+                                  {d.source}
+                                </span>
+                                <span className="text-[var(--text-primary)] truncate">
+                                  {d.message}
+                                </span>
+                              </button>
+                            ))}
+                            {runtimeProblems.map((p, idx) => (
+                              <div key={`rp-${idx}`} className="text-red-300 flex items-start gap-2 px-2 py-1">
+                                <AlertCircle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+                                <span>{p}</span>
+                              </div>
+                            ))}
+                          </>
                         )}
                       </div>
                     )}
@@ -1317,10 +1420,11 @@ export default function IdeWorkspaceClient() {
                       onCorePhaseChange={setCorePhase}
                       onFileTouched={handleFileTouched}
                       onOutputLog={(line) => setOutputLogs((prev) => [...prev.slice(-150), line])}
-                      onProblemDetected={(msg) => setProblems((prev) => [...prev.slice(-50), msg])}
+                      onProblemDetected={(msg) => setRuntimeProblems((prev) => [...prev.slice(-50), msg])}
                     />
                   ) : (
                     <PreviewPane
+                      workspaceId={activeWorkspace.id}
                       workspaceRoot={activeWorkspace.rootPath}
                       token={token}
                       sidecarPort={sidecarPort}
