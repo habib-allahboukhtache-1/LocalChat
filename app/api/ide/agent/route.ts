@@ -1,7 +1,7 @@
 import { NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
 import { validateLocalRequest } from '@/lib/ide/security';
-import { createTaskId, runAgentTask, cancelAgentTask } from '@/lib/ide/agentRunner';
+import { createTaskId, runAgentTask, cancelAgentTask, getTaskEvents } from '@/lib/ide/agentRunner';
 import type { AgentMode } from '@/lib/ide/tools';
 
 export async function GET(request: Request) {
@@ -9,6 +9,18 @@ export async function GET(request: Request) {
   if (!check.ok) return NextResponse.json({ error: check.error }, { status: check.status });
 
   const { searchParams } = new URL(request.url);
+  const taskId = searchParams.get('taskId');
+  if (taskId) {
+    const after = Math.max(0, Number(searchParams.get('after') || 0));
+    const task = await prisma.ideTask.findUnique({
+      where: { id: taskId },
+      include: { artifacts: { orderBy: { createdAt: 'asc' } } },
+    });
+    if (!task) return NextResponse.json({ error: 'Task not found' }, { status: 404 });
+    const events = getTaskEvents(taskId, after);
+    return NextResponse.json({ task, events, nextIndex: after + events.length });
+  }
+
   const workspaceId = searchParams.get('workspaceId');
   if (!workspaceId) return NextResponse.json({ error: 'workspaceId required' }, { status: 400 });
 
@@ -89,7 +101,8 @@ export async function POST(request: Request) {
         });
       },
       cancel() {
-        cancelAgentTask(taskId);
+        // Keep background agent task running if client navigates between Chat and IDE;
+        // explicit cancellation uses DELETE /api/ide/agent?taskId=...
       },
     });
 

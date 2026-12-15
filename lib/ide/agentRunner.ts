@@ -9,15 +9,19 @@ import { getIdeSession } from './security';
 import { AgentMode, getToolsForMode, validateToolCall } from './tools';
 import { buildRepoMap, compactHistory, wrapUntrustedData } from './contextEngine';
 
+export type AgentCorePhase = 'idle' | 'planning' | 'reading' | 'writing' | 'running' | 'waiting' | 'error';
+
 export type AgentEvent =
   | { type: 'status'; status: string; message?: string }
+  | { type: 'core_state'; phase: AgentCorePhase }
+  | { type: 'touched_file'; path: string; action: 'read' | 'write' }
   | { type: 'step'; step: number; maxSteps: number }
   | { type: 'thinking'; content: string }
   | { type: 'assistant'; content: string }
   | { type: 'tool_call'; name: string; arguments: Record<string, unknown> }
   | { type: 'tool_result'; name: string; ok: boolean; summary: string }
   | { type: 'approval_required'; taskId: string; tool: string; command: string; previewUrl?: string }
-  | { type: 'artifact'; kind: string; title: string; content: string }
+  | { type: 'artifact'; id?: string; kind: string; title: string; content: string }
   | { type: 'checkpoint'; id: string; label: string }
   | { type: 'telemetry'; promptTokens?: number; contextLength: number; evalCount?: number }
   | { type: 'done'; summary: string }
@@ -31,6 +35,27 @@ declare global {
   var __localchatIdeQueue: Promise<void> | undefined;
   var __localchatIdeApprovals: Map<string, PendingApproval> | undefined;
   var __localchatIdeAborts: Map<string, AbortController> | undefined;
+  var __localchatIdeTaskEvents: Map<string, AgentEvent[]> | undefined;
+}
+
+function getTaskEventsMap() {
+  if (!globalThis.__localchatIdeTaskEvents) {
+    globalThis.__localchatIdeTaskEvents = new Map();
+  }
+  return globalThis.__localchatIdeTaskEvents;
+}
+
+export function getTaskEvents(taskId: string, after = 0): AgentEvent[] {
+  const list = getTaskEventsMap().get(taskId) || [];
+  return list.slice(after);
+}
+
+export function recordTaskEvent(taskId: string, event: AgentEvent) {
+  const map = getTaskEventsMap();
+  const list = map.get(taskId) || [];
+  list.push(event);
+  if (list.length > 400) list.shift();
+  map.set(taskId, list);
 }
 
 function getApprovalsMap() {
@@ -122,13 +147,19 @@ export async function runAgentTask(params: {
   const abortCtrl = new AbortController();
   getAbortsMap().set(taskId, abortCtrl);
 
+  const safeEmit = (evt: AgentEvent) => {
+    recordTaskEvent(taskId, evt);
+    emit(evt);
+  };
+
   await enqueueSingleJob(async () => {
     try {
       await prisma.ideTask.update({
         where: { id: taskId },
         data: { status: 'running' },
       });
-      emit({ type: 'status', status: 'running' });
+      safeEmit({ type: 'status', status: 'running' });
+      safeEmit({ type: 'core_state', phase: 'planning' });
 
       const provider = providerManager.getProvider(providerId);
       if (!provider || !provider.chatTurn) {
@@ -158,7 +189,7 @@ export async function runAgentTask(params: {
             },
           });
           checkpointId = cp.id;
-          emit({ type: 'checkpoint', id: cp.id, label: cp.label });
+          safeEmit({ type: 'checkpoint', id: cp.id, label: cp.label });
         }
 
         if (checkpointEntries.has(relativePath)) return;
@@ -200,7 +231,8 @@ export async function runAgentTask(params: {
           throw new Error('Task cancelled');
         }
 
-        emit({ type: 'step', step, maxSteps });
+        safeEmit({ type: 'step', step, maxSteps });
+        safeEmit({ type: 'core_state', phase: 'planning' });
 
         const compacted = compactHistory(messages, 8);
         const turn = await provider.chatTurn({
@@ -212,7 +244,7 @@ export async function runAgentTask(params: {
         });
 
         if (turn.telemetry) {
-          emit({
+          safeEmit({
             type: 'telemetry',
             promptTokens: turn.telemetry.promptEvalCount,
             contextLength,
@@ -221,18 +253,18 @@ export async function runAgentTask(params: {
         }
 
         if (turn.thinking) {
-          emit({ type: 'thinking', content: turn.thinking });
+          safeEmit({ type: 'thinking', content: turn.thinking });
         }
 
         if (turn.content) {
-          emit({ type: 'assistant', content: turn.content });
+          safeEmit({ type: 'assistant', content: turn.content });
           finalSummary = turn.content;
         }
 
         // No tool calls -> agent finished (or Plan mode produced plan)
         if (!turn.toolCalls || turn.toolCalls.length === 0) {
           if (mode === 'plan' && finalSummary) {
-            await prisma.ideArtifact.create({
+            const planArt = await prisma.ideArtifact.create({
               data: {
                 taskId,
                 kind: 'plan',
@@ -244,7 +276,7 @@ export async function runAgentTask(params: {
               where: { id: taskId },
               data: { planMarkdown: finalSummary },
             });
-            emit({ type: 'artifact', kind: 'plan', title: 'Implementation Plan', content: finalSummary });
+            safeEmit({ type: 'artifact', id: planArt.id, kind: 'plan', title: 'Implementation Plan', content: finalSummary });
           }
           break;
         }
@@ -263,7 +295,7 @@ export async function runAgentTask(params: {
           if (!valid.ok) {
             hadMalformed = true;
             malformedRetries++;
-            emit({ type: 'tool_result', name: call.name, ok: false, summary: valid.error });
+            safeEmit({ type: 'tool_result', name: call.name, ok: false, summary: valid.error });
             messages.push({
               role: 'tool',
               toolName: call.name,
@@ -283,17 +315,32 @@ export async function runAgentTask(params: {
             throw new Error(`Loop detected: repeated "${call.name}" with identical arguments 3 times. Stopping to ask for guidance.`);
           }
 
-          emit({ type: 'tool_call', name: call.name, arguments: call.arguments });
+          safeEmit({ type: 'tool_call', name: call.name, arguments: call.arguments });
+
+          // Emit Core phase & touched file glow
+          if (call.name === 'read_file' || call.name === 'list_files' || call.name === 'search_files') {
+            safeEmit({ type: 'core_state', phase: 'reading' });
+            if (typeof call.arguments.path === 'string') {
+              safeEmit({ type: 'touched_file', path: call.arguments.path, action: 'read' });
+            }
+          } else if (call.name === 'create_file' || call.name === 'edit_file' || call.name === 'delete_file') {
+            safeEmit({ type: 'core_state', phase: 'writing' });
+            if (typeof call.arguments.path === 'string') {
+              safeEmit({ type: 'touched_file', path: call.arguments.path, action: 'write' });
+            }
+          } else if (call.name === 'run_command' || call.name === 'open_preview' || call.name === 'check_preview') {
+            safeEmit({ type: 'core_state', phase: 'running' });
+          }
 
           const resultText = await executeTool({
             call,
             taskId,
             workspaceRoot,
             ensureFileCheckpointed,
-            emit,
+            emit: safeEmit,
           });
 
-          emit({
+          safeEmit({
             type: 'tool_result',
             name: call.name,
             ok: !resultText.startsWith('ERROR:'),
@@ -317,7 +364,8 @@ export async function runAgentTask(params: {
         where: { id: taskId },
         data: { status: 'completed', summary: finalSummary || 'Completed.' },
       });
-      emit({ type: 'done', summary: finalSummary || 'Completed.' });
+      safeEmit({ type: 'core_state', phase: 'idle' });
+      safeEmit({ type: 'done', summary: finalSummary || 'Completed.' });
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : 'Agent failed';
       await prisma.ideTask
@@ -326,7 +374,8 @@ export async function runAgentTask(params: {
           data: { status: msg === 'Task cancelled' ? 'cancelled' : 'failed', summary: msg },
         })
         .catch(() => {});
-      emit({ type: 'error', error: msg });
+      safeEmit({ type: 'core_state', phase: 'error' });
+      safeEmit({ type: 'error', error: msg });
     } finally {
       getAbortsMap().delete(taskId);
       getApprovalsMap().delete(taskId);
@@ -345,6 +394,7 @@ async function waitForUserApproval(
     where: { id: taskId },
     data: { status: 'awaiting_approval' },
   });
+  emit({ type: 'core_state', phase: 'waiting' });
   emit({ type: 'approval_required', taskId, tool, command, previewUrl });
 
   const approved = await new Promise<boolean>((resolve) => {
@@ -356,6 +406,7 @@ async function waitForUserApproval(
     data: { status: 'running' },
   });
   emit({ type: 'status', status: 'running' });
+  emit({ type: 'core_state', phase: 'running' });
   return approved;
 }
 
@@ -430,11 +481,17 @@ async function executeTool(params: {
         fs.mkdirSync(path.dirname(resolved.resolvedPath), { recursive: true });
         fs.writeFileSync(resolved.resolvedPath, content, 'utf8');
 
-        const diffText = `+++ ${resolved.relativePath} (created, ${content.length} bytes)\n${content.slice(0, 1500)}`;
-        await prisma.ideArtifact.create({
-          data: { taskId, kind: 'diff', title: `Create ${resolved.relativePath}`, content: diffText },
+        const diffPayload = JSON.stringify({
+          action: 'create',
+          path: resolved.relativePath,
+          content,
+          status: 'pending',
+          diffText: `+++ ${resolved.relativePath} (created, ${content.length} bytes)\n${content.slice(0, 1500)}`,
         });
-        emit({ type: 'artifact', kind: 'diff', title: `Create ${resolved.relativePath}`, content: diffText });
+        const diffArt = await prisma.ideArtifact.create({
+          data: { taskId, kind: 'diff', title: `Create ${resolved.relativePath}`, content: diffPayload },
+        });
+        emit({ type: 'artifact', id: diffArt.id, kind: 'diff', title: `Create ${resolved.relativePath}`, content: diffPayload });
         return `Created ${resolved.relativePath}`;
       }
 
@@ -451,11 +508,18 @@ async function executeTool(params: {
         const updated = existing.replace(target, replacement);
         fs.writeFileSync(resolved.resolvedPath, updated, 'utf8');
 
-        const diffText = `--- ${resolved.relativePath}\n- ${target}\n+ ${replacement}`;
-        await prisma.ideArtifact.create({
-          data: { taskId, kind: 'diff', title: `Edit ${resolved.relativePath}`, content: diffText },
+        const diffPayload = JSON.stringify({
+          action: 'edit',
+          path: resolved.relativePath,
+          target,
+          replacement,
+          status: 'pending',
+          diffText: `--- ${resolved.relativePath}\n- ${target}\n+ ${replacement}`,
         });
-        emit({ type: 'artifact', kind: 'diff', title: `Edit ${resolved.relativePath}`, content: diffText });
+        const diffArt = await prisma.ideArtifact.create({
+          data: { taskId, kind: 'diff', title: `Edit ${resolved.relativePath}`, content: diffPayload },
+        });
+        emit({ type: 'artifact', id: diffArt.id, kind: 'diff', title: `Edit ${resolved.relativePath}`, content: diffPayload });
         return `Edited ${resolved.relativePath}`;
       }
 
