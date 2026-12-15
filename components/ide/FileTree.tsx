@@ -4,7 +4,6 @@ import { useState } from 'react';
 import {
   ChevronRight,
   ChevronDown,
-  File,
   Folder,
   FolderOpen,
   FilePlus,
@@ -13,6 +12,7 @@ import {
   Trash2,
 } from 'lucide-react';
 import type { FileNode } from '@/app/api/ide/files/route';
+import { FileTypeIcon } from './fileIcon';
 
 interface FileTreeProps {
   nodes: FileNode[];
@@ -87,9 +87,9 @@ export default function FileTree({
           style={{ paddingLeft: `${8 + depth * 14}px` }}
           className={`group flex items-center justify-between pr-2 py-1 text-xs rounded-lg cursor-pointer transition-all ${
             touchKind === 'write'
-              ? 'bg-[var(--accent-primary)]/20 text-[var(--text-primary)] ring-1 ring-[var(--accent-primary)]/50 shadow-[0_0_12px_rgba(139,92,246,0.28)]'
+              ? 'bg-[var(--accent-primary)]/20 text-[var(--text-primary)] ring-1 ring-[var(--accent-primary)]/50 shadow-[0_0_12px_rgba(139,92,246,0.28)] animate-pulse motion-reduce:animate-none'
               : touchKind === 'read'
-              ? 'bg-[var(--accent-secondary)]/15 text-[var(--text-primary)] ring-1 ring-[var(--accent-secondary)]/45 shadow-[0_0_12px_rgba(34,211,238,0.22)]'
+              ? 'bg-[var(--accent-secondary)]/15 text-[var(--text-primary)] ring-1 ring-[var(--accent-secondary)]/45 shadow-[0_0_12px_rgba(34,211,238,0.22)] animate-pulse motion-reduce:animate-none'
               : isActive
               ? 'bg-[var(--accent-primary)]/18 text-[var(--text-primary)]'
               : 'text-[var(--text-secondary)] hover:bg-white/[0.04] hover:text-[var(--text-primary)]'
@@ -110,7 +110,9 @@ export default function FileTree({
                 )}
               </>
             ) : (
-              <File className="w-3.5 h-3.5 text-[var(--text-muted)] shrink-0 ml-4" />
+              <span className="ml-4 shrink-0">
+                <FileTypeIcon filePath={node.path} />
+              </span>
             )}
 
             {isRenaming ? (
