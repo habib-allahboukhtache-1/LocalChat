@@ -28,6 +28,10 @@ import {
   AlertCircle,
   ScrollText,
   RefreshCw,
+  ChevronRight,
+  Cpu,
+  Activity,
+  Globe,
 } from 'lucide-react';
 import CoreOrb, { type CoreState } from '@/components/CoreOrb';
 import NeuralField from '@/components/NeuralField';
@@ -36,6 +40,7 @@ import ModeSwitchBar from '@/components/ModeSwitchBar';
 import { useShortcutLabel } from '@/lib/useShortcutLabel';
 import type { AgentCorePhase } from '@/lib/ide/agentRunner';
 import FileTree from './FileTree';
+import { FileTypeIcon } from './fileIcon';
 import TerminalPane from './TerminalPane';
 import AgentPanel from './AgentPanel';
 import PreviewPane from './PreviewPane';
@@ -139,6 +144,18 @@ function configureMonaco(monaco: Monaco) {
       'editorCursor.foreground': '#22d3ee',
       'editorWidget.background': '#11111b',
       'editorWidget.border': '#ffffff1f',
+      'editorBracketHighlight.foreground1': '#a78bfa',
+      'editorBracketHighlight.foreground2': '#22d3ee',
+      'editorBracketHighlight.foreground3': '#34d399',
+      'editorBracketHighlight.foreground4': '#f472b6',
+      'editorBracketHighlight.unexpectedBracket.foreground': '#f59e0b',
+      'minimap.background': '#09090f',
+      'minimapSlider.background': '#8b5cf624',
+      'minimapSlider.hoverBackground': '#8b5cf644',
+      'minimapSlider.activeBackground': '#22d3ee55',
+      'minimap.errorHighlight': '#00000000',
+      'minimap.warningHighlight': '#00000000',
+      'editorOverviewRuler.border': '#00000000',
     },
   });
 }
@@ -198,6 +215,19 @@ export default function IdeWorkspaceClient() {
   const [searchResults, setSearchResults] = useState<SearchMatch[]>([]);
   const [gitEntries, setGitEntries] = useState<Array<{ status: string; path: string }>>([]);
   const [isGitRepo, setIsGitRepo] = useState(false);
+  const [gitBranch, setGitBranch] = useState<string | null>(null);
+
+  const [agentTelemetry, setAgentTelemetry] = useState<{
+    model: string;
+    contextUsed: number | null;
+    contextMax: number;
+    tokensPerSec: number | null;
+  }>({
+    model: '',
+    contextUsed: null,
+    contextMax: 16384,
+    tokensPerSec: null,
+  });
 
   const [bottomTab, setBottomTab] = useState<'terminal' | 'problems' | 'output'>('terminal');
   const [diagnostics, setDiagnostics] = useState<IdeDiagnostic[]>([]);
@@ -315,6 +345,7 @@ export default function IdeWorkspaceClient() {
         const data = await res.json();
         setIsGitRepo(Boolean(data.isRepo));
         setGitEntries(data.entries || []);
+        setGitBranch(data.branch || (data.isRepo ? 'main' : null));
       }
     },
     [ideFetch]
@@ -997,7 +1028,12 @@ export default function IdeWorkspaceClient() {
                         </button>
                       </form>
                       <div className="flex-1 overflow-y-auto custom-scrollbar space-y-1">
-                        {searchResults.map((m, idx) => (
+                        {searchResults.length === 0 ? (
+                          <div className="px-2 py-6 text-center text-xs text-[var(--text-muted)]">
+                            {searchQuery.trim() ? 'No matches found.' : 'Search across workspace files.'}
+                          </div>
+                        ) : (
+                          searchResults.map((m, idx) => (
                           <button
                             key={`${m.file}-${m.line}-${idx}`}
                             type="button"
@@ -1011,7 +1047,8 @@ export default function IdeWorkspaceClient() {
                               {m.text}
                             </div>
                           </button>
-                        ))}
+                          ))
+                        )}
                       </div>
                     </div>
                   )}
@@ -1080,10 +1117,16 @@ export default function IdeWorkspaceClient() {
                           : 'text-[var(--text-muted)] hover:text-[var(--text-primary)]'
                       }`}
                     >
+                      <FileTypeIcon filePath={t.path} isDiff={t.isDiff} />
                       <span className="font-mono truncate max-w-[160px]">
-                        {t.path}
-                        {isDirty ? ' •' : ''}
+                        {t.path.split('/').pop() || t.path}
                       </span>
+                      {isDirty && (
+                        <span
+                          className="w-2 h-2 rounded-full bg-[var(--accent-secondary)] shrink-0"
+                          title="Unsaved changes"
+                        />
+                      )}
                       <button
                         type="button"
                         onClick={(e) => {
@@ -1130,6 +1173,24 @@ export default function IdeWorkspaceClient() {
               </div>
             </div>
 
+            {/* Breadcrumbs */}
+            {activeTab && (
+              <div className="h-7 px-3 border-b border-[var(--border-subtle)] bg-[#0b0b12] flex items-center gap-1 text-[11px] font-mono text-[var(--text-muted)] overflow-x-auto custom-scrollbar shrink-0">
+                {activeTab.path.replace(/^diff:/, '').split('/').map((part, idx, arr) => {
+                  const isLast = idx === arr.length - 1;
+                  return (
+                    <span key={`${part}-${idx}`} className="inline-flex items-center gap-1 shrink-0">
+                      {idx > 0 && <ChevronRight className="w-3 h-3 opacity-45 shrink-0" />}
+                      {isLast && <FileTypeIcon filePath={activeTab.path} isDiff={activeTab.isDiff} className="w-3 h-3" />}
+                      <span className={isLast ? 'text-[var(--text-primary)] font-medium' : 'text-[var(--text-muted)]'}>
+                        {part}
+                      </span>
+                    </span>
+                  );
+                })}
+              </div>
+            )}
+
             {/* Editor Panes (Single or Split) */}
             <div className="flex-1 min-h-0 flex">
               <div className="flex-1 min-w-0 h-full">
@@ -1146,7 +1207,15 @@ export default function IdeWorkspaceClient() {
                     value={activeTab.content}
                     options={{
                       readOnly: Boolean(activeTab.isDiff),
-                      minimap: { enabled: false },
+                      minimap: {
+                        enabled: true,
+                        renderCharacters: false,
+                        showSlider: 'mouseover',
+                        scale: 1,
+                      },
+                      bracketPairColorization: { enabled: true },
+                      overviewRulerBorder: false,
+                      overviewRulerLanes: 0,
                       fontSize: 13,
                       fontFamily: 'var(--font-geist-mono), monospace',
                       automaticLayout: true,
@@ -1421,6 +1490,7 @@ export default function IdeWorkspaceClient() {
                       onFileTouched={handleFileTouched}
                       onOutputLog={(line) => setOutputLogs((prev) => [...prev.slice(-150), line])}
                       onProblemDetected={(msg) => setRuntimeProblems((prev) => [...prev.slice(-50), msg])}
+                      onTelemetryChange={setAgentTelemetry}
                     />
                   ) : (
                     <PreviewPane
@@ -1438,6 +1508,94 @@ export default function IdeWorkspaceClient() {
           )}
         </div>
       )}
+
+      {/* Real IDE Status Bar */}
+      <footer className="relative z-10 h-7 px-3 border-t border-[var(--border-subtle)] bg-[#09090f] flex items-center justify-between gap-4 text-[11px] font-mono text-[var(--text-secondary)] shrink-0">
+        <div className="flex items-center gap-4 min-w-0">
+          <button
+            type="button"
+            onClick={() => {
+              setActiveView('editor');
+              updateLayout({ showExplorer: true });
+              setLeftTab('git');
+            }}
+            className="inline-flex items-center gap-1.5 hover:text-[var(--text-primary)] transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--accent-primary)] rounded px-1"
+            title="Git Branch"
+          >
+            <GitBranch className="w-3 h-3 text-[var(--accent-primary)]" />
+            <span>{gitBranch || (isGitRepo ? 'main' : 'no git')}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              setActiveView('editor');
+              updateLayout({ showTerminal: true });
+              setBottomTab('problems');
+            }}
+            className="inline-flex items-center gap-1.5 hover:text-[var(--text-primary)] transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--accent-primary)] rounded px-1"
+            title="Open Problems Panel"
+          >
+            <AlertCircle
+              className={`w-3 h-3 ${
+                diagnostics.length + runtimeProblems.length > 0
+                  ? 'text-amber-400'
+                  : 'text-emerald-400'
+              }`}
+            />
+            <span>{diagnostics.length + runtimeProblems.length} problems</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              setActiveView('editor');
+              updateLayout({ showRight: true });
+              setRightTab('preview');
+            }}
+            className="hidden sm:inline-flex items-center gap-1.5 hover:text-[var(--text-primary)] transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--accent-secondary)] rounded px-1"
+            title="Open Preview"
+          >
+            <Globe className="w-3 h-3 text-[var(--accent-secondary)]" />
+            <span>
+              {(() => {
+                try {
+                  const u = new URL(previewUrl);
+                  return u.port ? `:${u.port}` : previewUrl;
+                } catch {
+                  return previewUrl;
+                }
+              })()}
+            </span>
+          </button>
+        </div>
+
+        <div className="flex items-center gap-4 shrink-0">
+          <span className="inline-flex items-center gap-1.5 text-[var(--text-primary)]">
+            <Cpu className="w-3 h-3 text-[var(--accent-primary)]" />
+            <span className="truncate max-w-[160px]">
+              {agentTelemetry.model || 'No model'}
+            </span>
+          </span>
+
+          <span className="hidden md:inline-flex items-center gap-1 text-[var(--text-secondary)]">
+            <span>
+              {agentTelemetry.contextUsed !== null
+                ? `${Math.round((agentTelemetry.contextUsed / agentTelemetry.contextMax) * 100)}% ctx (${Math.round(agentTelemetry.contextUsed / 1000)}k/${Math.round(agentTelemetry.contextMax / 1000)}k)`
+                : `${Math.round(agentTelemetry.contextMax / 1000)}k ctx`}
+            </span>
+          </span>
+
+          <span className="inline-flex items-center gap-1 text-[var(--accent-secondary)]">
+            <Activity className="w-3 h-3" />
+            <span>
+              {agentTelemetry.tokensPerSec !== null
+                ? `${agentTelemetry.tokensPerSec.toFixed(1)} tok/s`
+                : '— tok/s'}
+            </span>
+          </span>
+        </div>
+      </footer>
     </div>
   );
 }
