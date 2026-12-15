@@ -618,7 +618,7 @@ export default function IdeWorkspaceClient() {
         <header className="relative z-10 w-full max-w-5xl mx-auto flex items-center justify-between gap-3">
           <div className="flex items-center gap-2">
             <CoreOrb state="idle" size="xs" />
-            <span className="text-sm font-semibold">LocalChat IDE</span>
+            <span className="text-sm font-semibold">Locally IDE</span>
           </div>
 
           <ModeSwitchBar />

@@ -165,7 +165,7 @@ export default function IdeCommandPalette({
       {
         id: 'goto-chat',
         group: 'Actions',
-        label: 'Open LocalChat',
+        label: 'Open Locally Chat',
         hint: 'Return to /chat workspace',
         icon: <MessageSquare className="w-4 h-4 text-[var(--text-muted)]" />,
         onSelect: () => {
@@ -335,7 +335,7 @@ export default function IdeCommandPalette({
 
             <div className="flex items-center justify-between px-4 py-2 border-t border-[var(--border-subtle)] text-[11px] text-[var(--text-muted)] font-mono bg-black/25">
               <span>↑↓ navigate · ↵ select</span>
-              <span>LocalChat IDE</span>
+              <span>Locally IDE</span>
             </div>
           </motion.div>
         </motion.div>
