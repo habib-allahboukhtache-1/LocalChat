@@ -1,70 +1,103 @@
-# LocalChat
+# Locally
 
-LocalChat is a fast, privacy-first, and zero-cost AI chat interface that keeps all your conversations securely on your local machine. By eliminating cloud dependencies, it ensures your data remains completely private while providing a robust, modern chat experience powered by your preferred local language models.
+**Privacy-first local AI workspace — streaming chat and an agentic IDE running entirely on your own hardware.**
 
-<!-- SCREENSHOT HERE -->
+Zero cloud calls, zero telemetry, zero API keys required. **Locally** connects to your local LLM runtimes (`Ollama`, `LM Studio`, `llama.cpp`, `GPT4All`, `text-generation-webui`, or any OpenAI-compatible local endpoint) and gives you two integrated workspaces behind one shared **Core**:
 
-## Features
+- **Locally Chat (`/chat`)** — Fast streaming conversations with collapsible `<think>` reasoning, live `tok/s` & time-to-first-token telemetry, context usage meter, message branching on edit, model switching, command palette (`Ctrl+K` / `⌘K`), and local SQLite history.
+- **Locally IDE (`/ide`)** — An agentic code workspace for any local folder featuring a Monaco editor with custom theme & bracket colorization, real `tsc` + ESLint diagnostics, integrated `xterm.js` + `node-pty` terminal, auto-detected live app preview, Mission Control task cards, diff review, and one-click checkpoints.
+- **Models & Runtimes (`/models`)** — Auto-discovers installed local models with size, quantization, context length, and tool-calling capability checks.
 
-- Auto-discovery of locally installed models across multiple runtimes
-- Real-time streaming responses
-- Persistent conversation history stored locally
-- Message regeneration and dynamic response cancellation
-- Per-conversation configuration (temperature, top-p, context length, max tokens)
-- Native support for reasoning/thinking models with a dedicated toggle
-- Multi-runtime support (Ollama, LM Studio, llama.cpp, GPT4All, and text-generation-webui)
+---
+
+## Key Capabilities
+
+### Conversational AI (`/chat`)
+- **Multi-runtime auto-discovery** across local inference servers with real online/offline status.
+- **Live hardware telemetry**: tokens/sec, time to first token (TTFT), elapsed time, and real context-window usage.
+- **Reasoning support**: dedicated Thinking toggle and collapsible thought blocks.
+- **Conversation management**: search, rename, pin, delete, message edit with branching, and "Retry with another model".
+- **Per-conversation settings**: system prompt, temperature, top-p, max tokens, context length, and presets (`Precise`, `Balanced`, `Creative`).
+
+### Agentic IDE (`/ide`)
+- **Workspace Explorer & Git**: browse or create local folders, file tree with extension icons and live agent touch pulse, workspace search, and git status/diffs.
+- **Monaco Editor**: multi-tab editing with modified indicators, breadcrumbs, split view, minimap, and clickable `tsc --noEmit` + ESLint diagnostics in the **Problems** panel.
+- **Local Agent (`Ask` / `Plan` / `Agent`)**: native tool calling (`list`, `read`, `search`, `edit`, `create`, `delete`, `run_command`, `open_preview`), expandable step timeline, distinct thought/tool/approval cards, and starter tasks.
+- **Live Preview**: auto-detects `Next.js`, `Vite`, `Static`, and custom dev servers on a free local port with HTTP readiness polling and console/server error capture.
+- **Safety First**: bound to `127.0.0.1` with session token & Origin/Host checks, symlink-jailed file tools, explicit command approval cards, and pre-task checkpoints with one-click undo.
+
+---
 
 ## Tech Stack
 
-- **Framework:** Next.js (App Router)
-- **Styling:** Tailwind CSS
-- **Database:** SQLite
-- **ORM:** Prisma
-- **Language:** TypeScript
+- **Framework:** Next.js 16 (App Router, TypeScript)
+- **Styling & Motion:** Tailwind CSS v4, Motion, Geist & Geist Mono
+- **Database:** SQLite via Prisma ORM
+- **Editor & Terminal:** `@monaco-editor/react`, `xterm.js`, `node-pty` sidecar
+- **Verification:** Playwright, Vitest, ESLint
+
+---
 
 ## Getting Started
 
-Follow these steps to get LocalChat running on your machine:
-
-1. **Install a Local Runtime (e.g., Ollama)**
-   Download and install Ollama from `https://ollama.com`. Alternatively, you can use LM Studio or llama.cpp.
-
-2. **Pull a Model**
-   Open your terminal and pull a model of your choice (if using Ollama):
+1. **Start a local LLM runtime**
+   Install [Ollama](https://ollama.com) (or LM Studio / llama.cpp) and pull a model:
    ```bash
-   ollama run qwen2.5:7b
+   ollama run qwen3:14b
    ```
 
-3. **Clone the Repository**
+2. **Clone the repository**
    ```bash
-   git clone <repository-url>
-   cd Localchat
+   git clone https://github.com/habib-allahboukhtache-1/locally.git
+   cd locally
    ```
 
-4. **Install Dependencies**
+3. **Install dependencies**
    ```bash
    npm install
    ```
 
-5. **Setup the Database**
-   Initialize the SQLite database and generate the Prisma client:
+4. **Initialize the SQLite database**
    ```bash
    npx prisma db push
    npx prisma generate
    ```
 
-6. **Start the Development Server**
+5. **Run the app (and IDE sidecar for terminal/preview)**
+   In one terminal, start the Next.js server:
    ```bash
    npm run dev
    ```
-   Open `http://localhost:3000` in your browser to start chatting.
+   In a second terminal (required for the integrated IDE terminal and live preview server):
+   ```bash
+   npm run ide:sidecar
+   ```
+   Open `http://localhost:3000` in your browser.
+
+---
+
+## Scripts
+
+| Command | Description |
+| :--- | :--- |
+| `npm run dev` | Start the Next.js development server |
+| `npm run ide:sidecar` | Start the local `127.0.0.1` terminal & preview sidecar (`server/ide-sidecar.mjs`) |
+| `npm run build` | Build the production Next.js bundle |
+| `npm run start` | Run the production Next.js server |
+| `npm run lint` | Run ESLint across the codebase |
+| `npm test` | Run the Vitest test suite |
+
+---
 
 ## Architecture
 
-Frontend (React Components) -> API Routes (Next.js) -> ProviderManager & Adapters -> Local LLM Runtime -> SQLite (via Prisma)
-
-## Roadmap
-
-- File upload and RAG (Retrieval-Augmented Generation) support
-- Agentic tool calling and function execution capabilities
-- Extensible plugin system for custom model workflows
+```text
+Browser (Home / Chat / IDE)
+  ├── Next.js App Router & API Routes (127.0.0.1)
+  │     ├── Provider Adapters ──► Local LLM Runtimes (Ollama / OpenAI-compatible)
+  │     ├── Prisma ORM ─────────► SQLite (Conversations, Workspaces, Tasks, Checkpoints)
+  │     └── Agent Runner ───────► Sandboxed File Tools, Diagnostics (tsc/ESLint), Checkpoints
+  └── IDE Sidecar (127.0.0.1:3098)
+        ├── node-pty WebSocket ─► Integrated Terminal (xterm.js)
+        └── Preview Manager ────► Auto-detected Dev Server + Playwright Checks
+```
